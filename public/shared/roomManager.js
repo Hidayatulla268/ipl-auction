@@ -47,6 +47,8 @@ export class RoomManager {
     settings,
     localMode = false,
   }) {
+    this.pruneStaleRooms();
+
     let code = generateRoomCode();
     while (this.rooms.has(code)) {
       code = generateRoomCode();
@@ -1095,6 +1097,7 @@ export class RoomManager {
   }
 
   #addLog(room, kind, text, team = null) {
+    room.lastActivityAt = Date.now();
     room.chat.push({
       id: safeUuid(),
       kind,
@@ -1111,6 +1114,23 @@ export class RoomManager {
     for (const [ws, meta] of this.socketMeta.entries()) {
       if (meta.roomCode === room.code && ws !== exceptWs) {
         this.sendStateToSocket(ws, room, meta.clientId);
+      }
+    }
+  }
+
+  pruneStaleRooms(maxIdleMs = 6 * 60 * 60 * 1000) {
+    const cutoff = Date.now() - maxIdleMs;
+    for (const [code, room] of this.rooms.entries()) {
+      let hasConnectedSocket = false;
+      for (const meta of this.socketMeta.values()) {
+        if (meta.roomCode === code) {
+          hasConnectedSocket = true;
+          break;
+        }
+      }
+      if (!hasConnectedSocket && (room.lastActivityAt || room.createdAt) < cutoff) {
+        this.#clearTimers(room);
+        this.rooms.delete(code);
       }
     }
   }

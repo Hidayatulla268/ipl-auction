@@ -2,6 +2,7 @@ import { soundFX } from './sound.js';
 import { voiceAnnouncer } from './voiceAnnouncer.js';
 import {
   buildCricketerSvgDataUri,
+  getCachedPlayerPhotoUrl,
   getTeamLogoUrl,
   hydratePlayerPhotos,
 } from './portraits.js';
@@ -123,6 +124,10 @@ function resetClientSession() {
   appState.lastGoingTwiceKey = null;
   appState.lastHammerKey = null;
   appState.openSquadTeamId = null;
+  if (newState.roundState === 'PAUSED' && prev?.roundState !== 'PAUSED') {
+    voiceAnnouncer.stop();
+  }
+
   updateTopNav();
   renderCurrentView();
 }
@@ -250,13 +255,15 @@ function sendWS(type, payload = {}) {
   appState.ws.send(JSON.stringify({ type, ...payload }));
 }
 
-function connectWebSocket(roomCode) {
+function connectWebSocket(roomCode, attempt = 0) {
   appState.transportMode = 'ONLINE';
   if (appState.ws) {
     appState.ws.onclose = null;
     appState.ws.close();
   }
-  const base = new URL(getServerBase());
+  const baseStr = getServerBase();
+  if (!baseStr) return;
+  const base = new URL(baseStr);
   const proto = base.protocol === 'https:' ? 'wss:' : 'ws:';
   const wsUrl = `${proto}//${base.host}/ws?room=${encodeURIComponent(
     roomCode
@@ -264,25 +271,45 @@ function connectWebSocket(roomCode) {
 
   const ws = new WebSocket(wsUrl);
   appState.ws = ws;
+  let roomMissing = false;
 
   ws.onmessage = (event) => {
     const msg = JSON.parse(event.data);
     if (msg.type === 'ERROR') {
+      if (/Room no longer exists|not found/i.test(msg.message || '')) {
+        roomMissing = true;
+        ws.onclose = null;
+        ws.close();
+        showToast('Online auction room expired or ended on server.');
+        resetClientSession();
+        return;
+      }
       showToast(msg.message);
       return;
     }
     if (msg.type === 'STATE') {
+      attempt = 0;
       onRoomStateUpdate(msg.state);
     }
   };
 
   ws.onclose = () => {
-    if (appState.room && appState.room.code === roomCode) {
+    if (
+      !roomMissing &&
+      appState.transportMode === 'ONLINE' &&
+      appState.room &&
+      appState.room.code === roomCode
+    ) {
+      const delayMs = Math.min(10000, 1500 * Math.pow(1.4, Math.min(attempt, 5)));
       setTimeout(() => {
-        if (appState.room && appState.room.code === roomCode) {
-          connectWebSocket(roomCode);
+        if (
+          appState.transportMode === 'ONLINE' &&
+          appState.room &&
+          appState.room.code === roomCode
+        ) {
+          connectWebSocket(roomCode, attempt + 1);
         }
-      }, 1600);
+      }, delayMs);
     }
   };
 }
@@ -354,6 +381,10 @@ function onRoomStateUpdate(newState) {
       else soundFX.playUnsold();
       voiceAnnouncer.announceHammer(newState.lastHammerResult);
     }
+  }
+
+  if (newState.roundState === 'PAUSED' && prev?.roundState !== 'PAUSED') {
+    voiceAnnouncer.stop();
   }
 
   updateTopNav();
@@ -522,9 +553,12 @@ function renderCurrentView(prevRoom = null, bidIncreased = false) {
 
 function renderPlayerPhotoImg(player, className = 'player-photo-img') {
   const fallback = buildCricketerSvgDataUri(player);
+  const cached = getCachedPlayerPhotoUrl(player);
   return `<img class="${className}" data-player-photo="${escapeHtml(
     player.id
-  )}" src="${fallback}" alt="${escapeHtml(player.name)}" />`;
+  )}" data-fallback="${escapeHtml(fallback)}" src="${escapeHtml(
+    cached || fallback
+  )}" alt="${escapeHtml(player.name)}" />`;
 }
 
 function startLocalOfflineRoom({
@@ -1845,6 +1879,7 @@ function renderRtmBannerHtml(r, myTeam, maxSafe) {
 
   // RTM_COUNTER
   const minCounter = r.nextMinBid;
+  const winnerMaxSafe = winnerTeam ? computeMaxSafeBid(winnerTeam, r.settings) : maxSafe;
   return `
     <div class="rtm-banner">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
@@ -1860,7 +1895,7 @@ function renderRtmBannerHtml(r, myTeam, maxSafe) {
           isMyCounter
             ? `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <button class="glass-btn btn-primary btn-sm" id="rtmCounterSendBtn" type="button" ${
-                  minCounter > maxSafe ? 'disabled' : ''
+                  minCounter > winnerMaxSafe ? 'disabled' : ''
                 }>⚡ Counter Raise • ${formatCr(minCounter)}</button>
                 <button class="glass-btn btn-sm" id="rtmCounterPassBtn" type="button">Let RTM Take</button>
               </div>`
@@ -2414,8 +2449,12 @@ async function init() {
         connectWebSocket(joined.code);
         onRoomStateUpdate(joined.state);
         return;
-      } catch {
+      } catch (err) {
         sessionStorage.removeItem('ipl_auction_room_code');
+        if (err.name === 'AbortError' || /fetch|network|link/i.test(err.message)) {
+          setConnectionState('OFFLINE', { silent: true });
+          return;
+        }
       }
     }
     checkServerConnectivity({ timeoutMs: 12000 });

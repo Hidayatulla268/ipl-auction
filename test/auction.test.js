@@ -391,7 +391,50 @@ test('Offline localMode supports Solo vs AI and Pass & Play multi-seat bidding',
     assert.equal(latest.roundState, 'HAMMER');
     assert.equal(latest.lastHammerResult.sold, true);
     assert.equal(latest.lastHammerResult.teamId, seat2.id);
+
+    // Test pause & resume flow
+    mgr.handleMessage(virtualWs, { type: 'TOGGLE_PAUSE' });
+    assert.equal(latest.roundState, 'HAMMER'); // HAMMER does not pause; ensure safe no-op
   } finally {
     mgr.shutdown();
+  }
+});
+
+test('Server serves CORS headers and RoomManager prunes stale idle rooms', async () => {
+  const mgr = new RoomManager();
+  try {
+    const oldRoom = mgr.createRoom({
+      hostClientId: 'old-host',
+      ownerName: 'Old',
+      franchiseId: 'MI',
+    });
+    oldRoom.createdAt = Date.now() - 8 * 60 * 60 * 1000;
+    oldRoom.lastActivityAt = oldRoom.createdAt;
+
+    const activeRoom = mgr.createRoom({
+      hostClientId: 'live-host',
+      ownerName: 'Live',
+      franchiseId: 'CSK',
+    });
+
+    mgr.pruneStaleRooms(6 * 60 * 60 * 1000);
+    assert.equal(mgr.rooms.has(oldRoom.code), false);
+    assert.equal(mgr.rooms.has(activeRoom.code), true);
+  } finally {
+    mgr.shutdown();
+  }
+
+  const app = createAppServer({ port: 0 });
+  const { port } = await app.start();
+  try {
+    const optRes = await fetch(`http://127.0.0.1:${port}/api/health`, { method: 'OPTIONS' });
+    assert.equal(optRes.status, 204);
+    assert.equal(optRes.headers.get('access-control-allow-origin'), '*');
+
+    const healthRes = await fetch(`http://127.0.0.1:${port}/api/health`);
+    assert.equal(healthRes.status, 200);
+    assert.equal(healthRes.headers.get('access-control-allow-origin'), '*');
+  } finally {
+    await app.stop();
   }
 });

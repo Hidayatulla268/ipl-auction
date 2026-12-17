@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ipl-auction-v4';
+const CACHE_NAME = 'ipl-auction-v5';
 const STATIC_ASSETS = [
   './',
   './index.html',

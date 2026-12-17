@@ -108,6 +108,13 @@ function saveCache() {
   }
 }
 
+export function getCachedPlayerPhotoUrl(player) {
+  if (!player) return null;
+  const wikiTitle = player.wikiTitle || player.name.replace(/\s+/g, '_');
+  const cached = memoryCache[wikiTitle];
+  return typeof cached === 'string' && cached.length > 0 ? cached : null;
+}
+
 export async function fetchRealPlayerPhoto(player) {
   if (!player) return null;
   const wikiTitle = player.wikiTitle || player.name.replace(/\s+/g, '_');
@@ -146,11 +153,19 @@ export function hydratePlayerPhotos(container, playersById) {
   const imgs = container.querySelectorAll('img[data-player-photo]');
   imgs.forEach((img) => {
     const pid = img.dataset.playerPhoto;
+    if (img.dataset.fallback) {
+      img.onerror = () => {
+        img.onerror = null;
+        img.src = img.dataset.fallback;
+        img.classList.remove('photo-loaded');
+      };
+    }
     const player = playersById.get(pid);
     if (!player) return;
 
     fetchRealPlayerPhoto(player).then((url) => {
       if (!url || !img.isConnected || img.dataset.playerPhoto !== pid) return;
+      if (img.src === url) return;
       const loader = new Image();
       loader.onload = () => {
         if (img.isConnected && img.dataset.playerPhoto === pid) {
