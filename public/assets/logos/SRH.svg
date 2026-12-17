@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
+  <defs>
+    <linearGradient id="srhG" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fdba74"/>
+      <stop offset="100%" stop-color="#ea580c"/>
+    </linearGradient>
+  </defs>
+  <circle cx="60" cy="60" r="50" fill="#1c0b04" stroke="url(#srhG)" stroke-width="4.5"/>
+  <path d="M22 68 Q60 22 98 68" fill="none" stroke="#fb923c" stroke-width="4"/>
+  <circle cx="60" cy="54" r="18" fill="url(#srhG)" opacity="0.35"/>
+  <text x="60" y="82" text-anchor="middle" font-family="Arial Black, sans-serif" font-weight="900" font-size="19" fill="#fed7aa">SRH</text>
+</svg>

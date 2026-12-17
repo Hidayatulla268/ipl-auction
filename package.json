@@ -1,0 +1,11 @@
+{
+  "name": "ipl-auction-liquid-glass",
+  "version": "1.0.0",
+  "description": "Real-time multiplayer IPL Auction game with real IPL players and a black & light-red liquid glass UI",
+  "type": "module",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "node --test test/*.test.js"
+  }
+}

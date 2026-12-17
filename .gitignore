@@ -1,0 +1,4 @@
+node_modules/
+android/build/
+android/debug.keystore
+.DS_Store

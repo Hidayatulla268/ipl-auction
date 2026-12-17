@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: ipl-auction-liquid-glass
+    runtime: node
+    plan: free
+    buildCommand: "echo 'Zero-dependency Node 24 server ready'"
+    startCommand: "npm start"
+    healthCheckPath: "/api/health"
+    envVars:
+      - key: NODE_VERSION
+        value: "24"

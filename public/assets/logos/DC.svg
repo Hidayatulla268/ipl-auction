@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
+  <defs>
+    <linearGradient id="dcG" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#60a5fa"/>
+      <stop offset="100%" stop-color="#ef4444"/>
+    </linearGradient>
+  </defs>
+  <path d="M60 8 L104 24 V60 C104 88 80 104 60 112 C40 104 16 88 16 60 V24 Z" fill="#091326" stroke="url(#dcG)" stroke-width="4.5"/>
+  <path d="M34 40 L60 26 L86 40" fill="none" stroke="#ef4444" stroke-width="4" stroke-linecap="round"/>
+  <text x="60" y="76" text-anchor="middle" font-family="Arial Black, sans-serif" font-weight="900" font-size="23" fill="#93c5fd">DC</text>
+</svg>

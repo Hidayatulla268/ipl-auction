@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
+  <defs>
+    <linearGradient id="gtG" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#cbd5e1"/>
+      <stop offset="100%" stop-color="#fbbf24"/>
+    </linearGradient>
+  </defs>
+  <polygon points="60,8 106,36 92,98 28,98 14,36" fill="#0d1522" stroke="url(#gtG)" stroke-width="4.5"/>
+  <path d="M66 24 L44 62 H60 L54 90 L78 52 H62 Z" fill="#fbbf24" opacity="0.35"/>
+  <text x="60" y="72" text-anchor="middle" font-family="Arial Black, sans-serif" font-weight="900" font-size="23" fill="#f8fafc">GT</text>
+</svg>

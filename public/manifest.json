@@ -1,0 +1,19 @@
+{
+  "name": "IPL Auction — Liquid Glass Edition",
+  "short_name": "IPL Auction",
+  "description": "Real-time multiplayer IPL Auction game with real IPL players and liquid glass UI.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#050507",
+  "theme_color": "#0b0a0d",
+  "icons": [
+    {
+      "src": "/assets/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
