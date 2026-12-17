@@ -61,37 +61,28 @@ if ($LASTEXITCODE -ne 0) { throw 'd8 failed' }
 Write-Host '5/6 Packaging classes.dex, normalizing APK ZIP paths & aligning...'
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$srcZip = [System.IO.Compression.ZipFile]::OpenRead("$buildDir\unaligned.apk")
 $normApk = "$buildDir\normalized.apk"
-if (Test-Path $normApk) { Remove-Item -Force $normApk }
-$dstStream = [System.IO.File]::Create($normApk)
-$dstZip = New-Object System.IO.Compression.ZipArchive($dstStream, [System.IO.Compression.ZipArchiveMode]::Create)
+Copy-Item "$buildDir\unaligned.apk" $normApk -Force
 
-foreach ($entry in $srcZip.Entries) {
+$zip = [System.IO.Compression.ZipFile]::Open($normApk, [System.IO.Compression.ZipArchiveMode]::Update)
+$backslashEntries = @($zip.Entries | Where-Object { $_.FullName.Contains('\') })
+foreach ($entry in $backslashEntries) {
   $cleanName = $entry.FullName.Replace('\', '/')
-  if (-not $cleanName -or $cleanName.EndsWith('/')) { continue }
-  $level = if ($cleanName -eq 'resources.arsc') {
-    [System.IO.Compression.CompressionLevel]::NoCompression
-  } else {
-    [System.IO.Compression.CompressionLevel]::Optimal
-  }
-  $newEntry = $dstZip.CreateEntry($cleanName, $level)
+  $ms = New-Object System.IO.MemoryStream
   $inS = $entry.Open()
-  $outS = $newEntry.Open()
-  $inS.CopyTo($outS)
-  $outS.Dispose()
+  $inS.CopyTo($ms)
   $inS.Dispose()
-}
+  $bytes = $ms.ToArray()
+  $ms.Dispose()
+  $entry.Delete()
 
-$srcZip.Dispose()
-$dexEntry = $dstZip.CreateEntry('classes.dex', [System.IO.Compression.CompressionLevel]::Optimal)
-$dexIn = [System.IO.File]::OpenRead("$buildDir\dex\classes.dex")
-$dexOut = $dexEntry.Open()
-$dexIn.CopyTo($dexOut)
-$dexOut.Dispose()
-$dexIn.Dispose()
-$dstZip.Dispose()
-$dstStream.Dispose()
+  $newEntry = $zip.CreateEntry($cleanName, [System.IO.Compression.CompressionLevel]::Optimal)
+  $outS = $newEntry.Open()
+  $outS.Write($bytes, 0, $bytes.Length)
+  $outS.Dispose()
+}
+[System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, "$buildDir\dex\classes.dex", 'classes.dex') | Out-Null
+$zip.Dispose()
 
 & $zipalign -f -p 4 $normApk "$buildDir\aligned.apk"
 if ($LASTEXITCODE -ne 0) { throw 'zipalign failed' }
