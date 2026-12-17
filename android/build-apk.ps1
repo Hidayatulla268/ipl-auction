@@ -58,13 +58,42 @@ $classFiles = Get-ChildItem "$buildDir\classes" -Recurse -Filter '*.class' | For
 & $java -cp $d8Jar com.android.tools.r8.D8 --min-api 24 --lib $platformJar --output "$buildDir\dex" $classFiles
 if ($LASTEXITCODE -ne 0) { throw 'd8 failed' }
 
-Write-Host '5/6 Packaging classes.dex & aligning APK...'
+Write-Host '5/6 Packaging classes.dex, normalizing APK ZIP paths & aligning...'
+Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zip = [System.IO.Compression.ZipFile]::Open("$buildDir\unaligned.apk", 'Update')
-[System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, "$buildDir\dex\classes.dex", 'classes.dex') | Out-Null
-$zip.Dispose()
+$srcZip = [System.IO.Compression.ZipFile]::OpenRead("$buildDir\unaligned.apk")
+$normApk = "$buildDir\normalized.apk"
+if (Test-Path $normApk) { Remove-Item -Force $normApk }
+$dstStream = [System.IO.File]::Create($normApk)
+$dstZip = New-Object System.IO.Compression.ZipArchive($dstStream, [System.IO.Compression.ZipArchiveMode]::Create)
 
-& $zipalign -f -p 4 "$buildDir\unaligned.apk" "$buildDir\aligned.apk"
+foreach ($entry in $srcZip.Entries) {
+  $cleanName = $entry.FullName.Replace('\', '/')
+  if (-not $cleanName -or $cleanName.EndsWith('/')) { continue }
+  $level = if ($cleanName -eq 'resources.arsc') {
+    [System.IO.Compression.CompressionLevel]::NoCompression
+  } else {
+    [System.IO.Compression.CompressionLevel]::Optimal
+  }
+  $newEntry = $dstZip.CreateEntry($cleanName, $level)
+  $inS = $entry.Open()
+  $outS = $newEntry.Open()
+  $inS.CopyTo($outS)
+  $outS.Dispose()
+  $inS.Dispose()
+}
+
+$srcZip.Dispose()
+$dexEntry = $dstZip.CreateEntry('classes.dex', [System.IO.Compression.CompressionLevel]::Optimal)
+$dexIn = [System.IO.File]::OpenRead("$buildDir\dex\classes.dex")
+$dexOut = $dexEntry.Open()
+$dexIn.CopyTo($dexOut)
+$dexOut.Dispose()
+$dexIn.Dispose()
+$dstZip.Dispose()
+$dstStream.Dispose()
+
+& $zipalign -f -p 4 $normApk "$buildDir\aligned.apk"
 if ($LASTEXITCODE -ne 0) { throw 'zipalign failed' }
 
 Write-Host '6/6 Signing APK...'
@@ -83,5 +112,10 @@ if ($LASTEXITCODE -ne 0) { throw 'apksigner failed' }
 
 & $java -jar $apksignerJar verify --verbose $finalApk
 if ($LASTEXITCODE -ne 0) { throw 'apksigner verify failed' }
+
+$verifyZip = [System.IO.Compression.ZipFile]::OpenRead($finalApk)
+$badEntries = $verifyZip.Entries | Where-Object { $_.FullName.Contains('\') }
+$verifyZip.Dispose()
+if ($badEntries) { throw "Found invalid backslash ZIP entries: $($badEntries.FullName -join ', ')" }
 
 Write-Host "`nAPK built and signed successfully: $finalApk"

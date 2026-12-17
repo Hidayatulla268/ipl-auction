@@ -10,8 +10,11 @@ import { IPL_FRANCHISES, SET_ORDER } from '../shared/data/franchises.js';
 import { IPL_PLAYERS } from '../shared/data/iplPlayers.js';
 import { RoomManager } from '../shared/roomManager.js';
 
+const IS_ANDROID_WEBVIEW =
+  Boolean(window.AndroidTTS) || location.hostname === 'appassets.androidplatform.net';
 const IS_HTTP_ORIGIN =
-  location.protocol === 'http:' || location.protocol === 'https:';
+  !IS_ANDROID_WEBVIEW &&
+  (location.protocol === 'http:' || location.protocol === 'https:');
 const SERVER_URL_KEY = 'ipl_auction_server_url';
 const DEFAULT_CLOUD_SERVER_URL = 'https://ipl-auction-liquid-glass.onrender.com';
 const OFFLINE_ONLY_SENTINEL = '__OFFLINE__';
