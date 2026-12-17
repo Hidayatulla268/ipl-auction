@@ -38,9 +38,9 @@ function hashStr(str) {
 
 export function getTeamLogoUrl(franchiseId) {
   if (KNOWN_FRANCHISE_LOGOS.has(franchiseId)) {
-    return `/assets/logos/${franchiseId}.svg`;
+    return `./assets/logos/${franchiseId}.svg`;
   }
-  return '/assets/logos/RCB.svg';
+  return './assets/logos/RCB.svg';
 }
 
 export function buildCricketerSvgDataUri(player) {

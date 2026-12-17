@@ -1,14 +1,28 @@
-const CACHE_NAME = 'ipl-auction-v2';
+const CACHE_NAME = 'ipl-auction-v3';
 const STATIC_ASSETS = [
-  '/',
-  '/index.html',
-  '/styles/liquid-glass.css',
-  '/js/app.js',
-  '/js/portraits.js',
-  '/js/sound.js',
-  '/js/voiceAnnouncer.js',
-  '/assets/icon.svg',
-  '/manifest.json',
+  './',
+  './index.html',
+  './styles/liquid-glass.css',
+  './js/app.js',
+  './js/portraits.js',
+  './js/sound.js',
+  './js/voiceAnnouncer.js',
+  './shared/auctionEngine.js',
+  './shared/roomManager.js',
+  './shared/data/franchises.js',
+  './shared/data/iplPlayers.js',
+  './assets/icon.svg',
+  './assets/logos/CSK.svg',
+  './assets/logos/MI.svg',
+  './assets/logos/RCB.svg',
+  './assets/logos/KKR.svg',
+  './assets/logos/SRH.svg',
+  './assets/logos/RR.svg',
+  './assets/logos/DC.svg',
+  './assets/logos/PBKS.svg',
+  './assets/logos/GT.svg',
+  './assets/logos/LSG.svg',
+  './manifest.json',
 ];
 
 self.addEventListener('install', (event) => {

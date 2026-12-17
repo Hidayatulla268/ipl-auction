@@ -14,6 +14,7 @@ import {
   getNextMinimumBid,
 } from '../server/auctionEngine.js';
 import { createAppServer } from '../server/index.js';
+import { RoomManager } from '../public/shared/roomManager.js';
 
 test('IPL players dataset has >=250 unique real players with 25L+ base prices and team logos', () => {
   assert.ok(IPL_PLAYERS.length >= 250, `Expected >=250 players, got ${IPL_PLAYERS.length}`);
@@ -338,5 +339,59 @@ test('WSServer handles abrupt TCP ECONNRESET without crashing server', async () 
     assert.equal(health.status, 200);
   } finally {
     await app.stop();
+  }
+});
+
+test('Offline localMode supports Solo vs AI and Pass & Play multi-seat bidding', () => {
+  const mgr = new RoomManager();
+  let latest = null;
+  const virtualWs = {
+    sendJSON(obj) {
+      if (obj.type === 'STATE') latest = obj.state;
+      else if (obj.type === 'ERROR') throw new Error(obj.message);
+    },
+    close() {},
+  };
+
+  try {
+    const room = mgr.createRoom({
+      hostClientId: 'offline-host',
+      ownerName: 'Shaik',
+      franchiseId: 'RCB',
+      settings: { purseCr: 100, bidTimerSec: 12, rtmCards: 0, sets: ['BATTERS'] },
+      localMode: true,
+    });
+    mgr.attachSocket(virtualWs, room.code, 'offline-host');
+
+    mgr.handleMessage(virtualWs, {
+      type: 'ADD_HUMAN_SEAT',
+      ownerName: 'Riya',
+      franchiseId: 'CSK',
+    });
+    mgr.handleMessage(virtualWs, { type: 'ADD_AI_BOT' });
+
+    assert.equal(latest.localMode, true);
+    assert.equal(latest.teams.length, 3);
+
+    mgr.handleMessage(virtualWs, { type: 'START_AUCTION' });
+    assert.equal(latest.phase, 'AUCTION');
+
+    const seat1 = latest.teams.find((t) => t.franchise.id === 'RCB');
+    const seat2 = latest.teams.find((t) => t.franchise.id === 'CSK');
+
+    const base = latest.currentPlayer.basePrice;
+    mgr.handleMessage(virtualWs, { type: 'PLACE_BID', amount: base, teamId: seat1.id });
+    assert.equal(latest.currentBidderId, seat1.id);
+
+    const raise50L = Math.round((base + 0.5) * 100) / 100;
+    mgr.handleMessage(virtualWs, { type: 'PLACE_BID', amount: raise50L, teamId: seat2.id });
+    assert.equal(latest.currentBidderId, seat2.id);
+
+    mgr.handleMessage(virtualWs, { type: 'SKIP_PLAYER' });
+    assert.equal(latest.roundState, 'HAMMER');
+    assert.equal(latest.lastHammerResult.sold, true);
+    assert.equal(latest.lastHammerResult.teamId, seat2.id);
+  } finally {
+    mgr.shutdown();
   }
 });

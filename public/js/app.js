@@ -5,6 +5,27 @@ import {
   getTeamLogoUrl,
   hydratePlayerPhotos,
 } from './portraits.js';
+import { IPL_FRANCHISES, SET_ORDER } from '../shared/data/franchises.js';
+import { IPL_PLAYERS } from '../shared/data/iplPlayers.js';
+import { RoomManager } from '../shared/roomManager.js';
+
+const IS_HTTP_ORIGIN =
+  location.protocol === 'http:' || location.protocol === 'https:';
+const SERVER_URL_KEY = 'ipl_auction_server_url';
+
+const localRoomManager = new RoomManager();
+const localVirtualWs = {
+  sendJSON(obj) {
+    if (obj.type === 'ERROR') {
+      showToast(obj.message);
+      return;
+    }
+    if (obj.type === 'STATE') {
+      onRoomStateUpdate(obj.state);
+    }
+  },
+  close() {},
+};
 
 const ROLE_LABELS = {
   BAT: 'Batter',
@@ -74,10 +95,13 @@ async function copyTextSafe(text) {
 function resetClientSession() {
   sessionStorage.removeItem('ipl_auction_room_code');
   voiceAnnouncer.stop();
+  localRoomManager.shutdown();
   if (appState.ws) {
     appState.ws.onclose = null;
     appState.ws.close();
   }
+  appState.transportMode = 'ONLINE';
+  appState.activeSeatTeamId = null;
   appState.room = null;
   appState.ws = null;
   appState.renderedView = null;
@@ -92,6 +116,22 @@ function resetClientSession() {
   appState.openSquadTeamId = null;
   updateTopNav();
   renderCurrentView();
+}
+
+function getServerBase() {
+  if (appState.serverBaseUrl) return appState.serverBaseUrl.replace(/\/+$/, '');
+  if (IS_HTTP_ORIGIN) return location.origin;
+  return '';
+}
+
+function getActingTeamId() {
+  const r = appState.room;
+  if (!r) return null;
+  if (r.localMode && appState.activeSeatTeamId) {
+    const found = r.teams.find((t) => t.id === appState.activeSeatTeamId && !t.isBot);
+    if (found) return found.id;
+  }
+  return r.myTeamId;
 }
 
 function roundCr(val) {
@@ -110,12 +150,16 @@ function computeMaxSafeBid(team, settings) {
 
 const appState = {
   clientId: getClientId(),
-  meta: { franchises: [], sets: [], totalPlayers: 0, lanUrls: [] },
-  allPlayers: [],
-  playersById: new Map(),
+  meta: { franchises: IPL_FRANCHISES, sets: SET_ORDER, totalPlayers: IPL_PLAYERS.length, lanUrls: [] },
+  allPlayers: IPL_PLAYERS,
+  playersById: new Map(IPL_PLAYERS.map((p) => [p.id, p])),
+  serverBaseUrl: IS_HTTP_ORIGIN ? location.origin : localStorage.getItem(SERVER_URL_KEY) || '',
+  transportMode: 'ONLINE', // ONLINE | LOCAL
+  activeSeatTeamId: null,
   room: null,
   ws: null,
   serverClockOffset: 0,
+  selectedOfflineFranchise: 'RCB',
   selectedCreateFranchise: 'RCB',
   selectedJoinFranchise: '',
   renderedView: null,
@@ -147,8 +191,13 @@ function showToast(msg) {
   setTimeout(() => el.remove(), 3400);
 }
 
-async function apiFetch(url, options = {}) {
-  const res = await fetch(url, {
+async function apiFetch(path, options = {}) {
+  const base = getServerBase();
+  if (!base) {
+    openServerModal('Enter your cloud/Wi-Fi server URL to play online, or use Play Offline above.');
+    throw new Error('No online server URL configured');
+  }
+  const res = await fetch(`${base}${path}`, {
     headers: { 'Content-Type': 'application/json' },
     ...options,
   });
@@ -158,6 +207,21 @@ async function apiFetch(url, options = {}) {
 }
 
 function sendWS(type, payload = {}) {
+  if (appState.transportMode === 'LOCAL') {
+    const teamAware = new Set([
+      'PLACE_BID',
+      'PASS_PLAYER',
+      'SET_LEADERSHIP',
+      'CHAT',
+      'UPDATE_TEAM',
+    ]);
+    const finalPayload =
+      teamAware.has(type) && !payload.teamId
+        ? { ...payload, teamId: getActingTeamId() }
+        : payload;
+    localRoomManager.handleMessage(localVirtualWs, { type, ...finalPayload });
+    return;
+  }
   if (!appState.ws || appState.ws.readyState !== WebSocket.OPEN) {
     showToast('Reconnecting to auction room...');
     return;
@@ -166,12 +230,14 @@ function sendWS(type, payload = {}) {
 }
 
 function connectWebSocket(roomCode) {
+  appState.transportMode = 'ONLINE';
   if (appState.ws) {
     appState.ws.onclose = null;
     appState.ws.close();
   }
-  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const wsUrl = `${proto}//${location.host}/ws?room=${encodeURIComponent(
+  const base = new URL(getServerBase());
+  const proto = base.protocol === 'https:' ? 'wss:' : 'ws:';
+  const wsUrl = `${proto}//${base.host}/ws?room=${encodeURIComponent(
     roomCode
   )}&clientId=${encodeURIComponent(appState.clientId)}`;
 
@@ -303,7 +369,7 @@ function updateTopNav() {
     return;
   }
   navRoomBadge.hidden = false;
-  navCodeText.textContent = `ROOM: ${r.code}`;
+  navCodeText.textContent = r.localMode ? 'OFFLINE ARENA' : `ROOM: ${r.code}`;
   navPhaseText.textContent =
     r.phase === 'LOBBY'
       ? `${r.teams.length} FRANCHISES`
@@ -352,21 +418,79 @@ function renderHomeView() {
 
   appRoot.innerHTML = `
     <section class="hero-banner">
-      <span class="glass-pill pill-red">⚡ 250+ REAL IPL PLAYERS • OFFICIAL SET-WISE AUCTION</span>
+      <span class="glass-pill pill-red">⚡ 254 REAL IPL PLAYERS • PLAY OFFLINE OR ONLINE</span>
       <h1>The IPL Mega Auction<br />Reimagined in Liquid Glass</h1>
       <p>
-        Host an auction room, share the code with friends, raise your paddle through Marquee, Batters,
-        All-Rounders, Keepers, Pacers & Spinners sets, and build your Playing XI from ${
-          appState.meta.totalPlayers || 250
-        }+ real IPL stars.
+        Play 100% offline against smart AI Franchises or Pass &amp; Play with friends on one phone,
+        or connect online to bid across separate phones from ${
+          appState.meta.totalPlayers || 254
+        } real IPL stars.
       </p>
+    </section>
+
+    <section class="glass-surface glass-card liquid-sheen offline-hero-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:14px;">
+        <div>
+          <h2 style="margin:0;">⚡ Play Offline (No Internet / No Server Needed)</h2>
+          <div class="muted" style="font-size:0.86rem;">Solo vs AI Franchises or Local Pass &amp; Play on one device</div>
+        </div>
+        <span class="glass-pill pill-green">Works 100% Offline</span>
+      </div>
+      <form id="offlineRoomForm" class="offline-form-grid">
+        <div class="form-stack">
+          <div>
+            <label class="field-label" for="offlineOwnerInput">Your Name</label>
+            <input id="offlineOwnerInput" class="glass-input" required maxlength="22" value="Manager 1" placeholder="e.g. Aarav" />
+          </div>
+          <div class="settings-row">
+            <div>
+              <label class="field-label" for="offlinePurseSelect">Purse</label>
+              <select id="offlinePurseSelect" class="glass-input">
+                <option value="100" selected>₹100 Cr</option>
+                <option value="120">₹120 Cr</option>
+                <option value="80">₹80 Cr</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="offlineAiSelect">AI Franchises</label>
+              <select id="offlineAiSelect" class="glass-input">
+                <option value="0">0 (Pass & Play)</option>
+                <option value="3">3 AI Teams</option>
+                <option value="5" selected>5 AI Teams</option>
+                <option value="7">7 AI Teams</option>
+                <option value="9">9 AI Teams (Full 10)</option>
+              </select>
+            </div>
+          </div>
+          <button type="submit" class="glass-btn btn-primary">
+            🏏 Start Offline Auction
+          </button>
+        </div>
+
+        <div>
+          <label class="field-label">Pick Your IPL Franchise</label>
+          <div class="franchise-grid" id="offlineFranchiseGrid">
+            ${franchises
+              .map(
+                (f) => `
+              <button type="button" class="franchise-chip ${
+                appState.selectedOfflineFranchise === f.id ? 'selected' : ''
+              }" data-fid="${escapeHtml(f.id)}">
+                <img class="team-logo-img" src="${getTeamLogoUrl(f.id)}" alt="${escapeHtml(f.short)}" />
+                <span>${escapeHtml(f.short)}</span>
+              </button>`
+              )
+              .join('')}
+          </div>
+        </div>
+      </form>
     </section>
 
     <section class="home-grid">
       <div class="glass-surface glass-card liquid-sheen">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
-          <h2 style="margin:0;">Create Auction Room</h2>
-          <span class="glass-pill pill-red">Host</span>
+          <h2 style="margin:0;">Create Online Room</h2>
+          <span class="glass-pill pill-red">Multi-Phone Host</span>
         </div>
         <form id="createRoomForm" class="form-stack">
           <div>
@@ -455,6 +579,40 @@ function renderHomeView() {
     </section>
   `;
 
+  document.getElementById('offlineFranchiseGrid').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-fid]');
+    if (!btn) return;
+    appState.selectedOfflineFranchise = btn.dataset.fid;
+    document.querySelectorAll('#offlineFranchiseGrid .franchise-chip').forEach((el) => {
+      el.classList.toggle('selected', el.dataset.fid === appState.selectedOfflineFranchise);
+    });
+  });
+
+  document.getElementById('offlineRoomForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const ownerName = document.getElementById('offlineOwnerInput').value.trim() || 'Manager 1';
+    const purseCr = Number(document.getElementById('offlinePurseSelect').value);
+    const aiCount = Number(document.getElementById('offlineAiSelect').value);
+
+    localRoomManager.shutdown();
+    appState.transportMode = 'LOCAL';
+    const room = localRoomManager.createRoom({
+      hostClientId: appState.clientId,
+      ownerName,
+      franchiseId: appState.selectedOfflineFranchise,
+      settings: { purseCr, bidTimerSec: 12 },
+      localMode: true,
+    });
+
+    localRoomManager.attachSocket(localVirtualWs, room.code, appState.clientId);
+    for (let i = 0; i < aiCount; i++) {
+      localRoomManager.handleMessage(localVirtualWs, { type: 'ADD_AI_BOT' });
+    }
+    const snap = localRoomManager.getRoomSnapshot(room, appState.clientId);
+    appState.activeSeatTeamId = snap.myTeamId;
+    onRoomStateUpdate(snap);
+  });
+
   document.getElementById('createFranchiseGrid').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-fid]');
     if (!btn) return;
@@ -534,34 +692,58 @@ function renderLobbyView(preserveFocus) {
 
   appRoot.innerHTML = `
     <div class="glass-surface glass-card room-hero-bar liquid-sheen">
-      <div>
-        <div class="field-label">Share Room Code With Friends</div>
-        <div class="room-code-big">${escapeHtml(r.code)}</div>
-        <div class="muted" style="font-size:0.84rem;margin-top:4px;">
-          Friends on Wi-Fi can open: <code>${escapeHtml(inviteUrl)}</code>
+      ${
+        r.localMode
+          ? `
+        <div>
+          <div class="field-label">Offline Mode • Zero Internet Required</div>
+          <div class="room-code-big" style="letter-spacing:0.06em;">OFFLINE ARENA</div>
+          <div class="muted" style="font-size:0.84rem;margin-top:4px;">
+            Solo vs AI Franchises or add Pass &amp; Play friends on this device
+          </div>
         </div>
-      </div>
-      <div style="display:flex;flex-wrap:wrap;gap:10px;">
-        <button class="glass-btn" id="copyInviteBtn" type="button">📋 Copy Invite Link</button>
-        ${
-          r.isHost
-            ? `<button class="glass-btn btn-primary" id="startAuctionBtn" type="button">🔨 Start IPL Auction</button>`
-            : `<span class="glass-pill pill-amber">Waiting for Host to start...</span>`
-        }
-      </div>
+        <div style="display:flex;flex-wrap:wrap;gap:10px;">
+          <button class="glass-btn btn-primary" id="startAuctionBtn" type="button">🔨 Start IPL Auction</button>
+        </div>`
+          : `
+        <div>
+          <div class="field-label">Share Room Code With Friends</div>
+          <div class="room-code-big">${escapeHtml(r.code)}</div>
+          <div class="muted" style="font-size:0.84rem;margin-top:4px;">
+            Friends on Wi-Fi/Internet can open: <code>${escapeHtml(inviteUrl)}</code>
+          </div>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:10px;">
+          <button class="glass-btn" id="copyInviteBtn" type="button">📋 Copy Invite Link</button>
+          ${
+            r.isHost
+              ? `<button class="glass-btn btn-primary" id="startAuctionBtn" type="button">🔨 Start IPL Auction</button>`
+              : `<span class="glass-pill pill-amber">Waiting for Host to start...</span>`
+          }
+        </div>`
+      }
     </div>
 
     <div class="lobby-grid">
       <div class="glass-surface glass-card">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:14px;">
           <h3 style="margin:0;">Franchises (${r.teams.length}/10)</h3>
-          ${
-            r.isHost
-              ? `<button class="glass-btn btn-sm" id="addBotBtn" type="button" ${
-                  r.teams.length >= 10 ? 'disabled' : ''
-                }>🤖 + Add AI Franchise</button>`
-              : ''
-          }
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            ${
+              r.localMode && r.isHost
+                ? `<button class="glass-btn btn-sm" id="addSeatBtn" type="button" ${
+                    r.teams.length >= 10 ? 'disabled' : ''
+                  }>👥 + Pass &amp; Play Friend</button>`
+                : ''
+            }
+            ${
+              r.isHost
+                ? `<button class="glass-btn btn-sm" id="addBotBtn" type="button" ${
+                    r.teams.length >= 10 ? 'disabled' : ''
+                  }>🤖 + Add AI Franchise</button>`
+                : ''
+            }
+          </div>
         </div>
         <div class="lobby-teams-list">
           ${r.teams
@@ -576,12 +758,12 @@ function renderLobbyView(preserveFocus) {
                   ${escapeHtml(t.franchise.short)}
                 </span>
                 ${
-                  t.isBot
+                  t.isBot || (r.localMode && t.id !== r.myTeamId)
                     ? r.isHost
                       ? `<button class="glass-btn btn-xs" data-remove-bot="${escapeHtml(t.id)}" type="button">Remove</button>`
-                      : `<span class="glass-pill">AI Bot</span>`
+                      : `<span class="glass-pill">${t.isBot ? 'AI Bot' : 'Local'}</span>`
                     : `<span class="glass-pill ${t.connected ? 'pill-green' : 'pill-amber'}">${
-                        t.connected ? 'Online' : 'Reconnecting'
+                        r.localMode ? 'Host' : t.connected ? 'Online' : 'Reconnecting'
                       }</span>`
                 }
               </div>
@@ -754,7 +936,7 @@ function renderLobbyView(preserveFocus) {
     </div>
   `;
 
-  document.getElementById('copyInviteBtn').addEventListener('click', async () => {
+  document.getElementById('copyInviteBtn')?.addEventListener('click', async () => {
     try {
       await copyTextSafe(inviteUrl);
       showToast('Invite link copied! Share with your friends.');
@@ -764,6 +946,12 @@ function renderLobbyView(preserveFocus) {
   });
 
   if (r.isHost) {
+    document.getElementById('addSeatBtn')?.addEventListener('click', () => {
+      const friendName = prompt('Enter Pass & Play friend name:', `Friend ${r.teams.filter((t) => !t.isBot).length + 1}`);
+      if (friendName !== null) {
+        sendWS('ADD_HUMAN_SEAT', { ownerName: friendName.trim() || undefined });
+      }
+    });
     document.getElementById('addBotBtn').addEventListener('click', () => sendWS('ADD_AI_BOT'));
     document.getElementById('startAuctionBtn').addEventListener('click', () =>
       sendWS('START_AUCTION')
@@ -1045,8 +1233,11 @@ function updateArenaContent(bidIncreased = false) {
 
   // Center Stage Content
   const stageContent = document.getElementById('arenaStageContent');
+  const actingTeamId = getActingTeamId();
+  const localHumanTeams = r.teams.filter((t) => !t.isBot);
+
   if (stageContent && p) {
-    const myTeam = r.teams.find((t) => t.id === r.myTeamId);
+    const myTeam = r.teams.find((t) => t.id === actingTeamId) || r.teams.find((t) => t.id === r.myTeamId);
     const leadingTeam = r.teams.find((t) => t.id === r.currentBidderId);
     const nextMin = r.nextMinBid;
     const maxSafe = computeMaxSafeBid(myTeam, r.settings);
@@ -1055,7 +1246,7 @@ function updateArenaContent(bidIncreased = false) {
     if (r.roundState === 'PAUSED') disableReason = 'Auction is paused by host';
     else if (r.roundState !== 'BIDDING') disableReason = 'Resolving hammer / RTM...';
     else if (!myTeam) disableReason = 'Spectator mode';
-    else if (r.currentBidderId === myTeam.id) disableReason = 'You currently hold the highest bid!';
+    else if (r.currentBidderId === myTeam.id) disableReason = `${myTeam.franchise.short} currently holds the highest bid!`;
     else if (myTeam.squad.length >= r.settings.maxSquad) disableReason = 'Your squad is full';
     else if (p.overseas && myTeam.overseasCount >= r.settings.maxOverseas) {
       disableReason = `Overseas quota full (${r.settings.maxOverseas}/${r.settings.maxOverseas})`;
@@ -1184,6 +1375,28 @@ function updateArenaContent(bidIncreased = false) {
 
       ${renderRtmBannerHtml(r, myTeam, maxSafe)}
 
+      ${
+        r.localMode && localHumanTeams.length > 1
+          ? `
+        <div class="seat-switcher" id="seatSwitcherBar">
+          <span class="field-label" style="margin:0;">Bidding As:</span>
+          ${localHumanTeams
+            .map(
+              (ht) => `
+            <button type="button" class="seat-pill ${
+              myTeam?.id === ht.id ? 'active' : ''
+            }" data-seat-id="${escapeHtml(ht.id)}">
+              <img class="team-logo-sm" src="${getTeamLogoUrl(ht.franchise.id)}" alt="${escapeHtml(
+                ht.franchise.short
+              )}" />
+              ${escapeHtml(ht.franchise.short)} (${escapeHtml(ht.ownerName)})
+            </button>`
+            )
+            .join('')}
+        </div>`
+          : ''
+      }
+
       <div class="bid-options-grid">
         ${bidOptions
           .map(
@@ -1250,6 +1463,13 @@ function updateArenaContent(bidIncreased = false) {
 
     hydratePlayerPhotos(stageContent, appState.playersById);
 
+    document.getElementById('seatSwitcherBar')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-seat-id]');
+      if (!btn) return;
+      appState.activeSeatTeamId = btn.dataset.seatId;
+      updateArenaContent(false);
+    });
+
     document.getElementById('placeBidBtn')?.addEventListener('click', () =>
       sendWS('PLACE_BID', { amount: nextMin })
     );
@@ -1264,16 +1484,16 @@ function updateArenaContent(bidIncreased = false) {
 
     // Wire RTM buttons if active
     document.getElementById('rtmUseBtn')?.addEventListener('click', () =>
-      sendWS('RTM_DECISION', { useRtm: true })
+      sendWS('RTM_DECISION', { useRtm: true, teamId: r.rtmContext?.rtmTeamId })
     );
     document.getElementById('rtmDeclineBtn')?.addEventListener('click', () =>
-      sendWS('RTM_DECISION', { useRtm: false })
+      sendWS('RTM_DECISION', { useRtm: false, teamId: r.rtmContext?.rtmTeamId })
     );
     document.getElementById('rtmCounterSendBtn')?.addEventListener('click', () => {
-      sendWS('RTM_COUNTER_BID', { amount: nextMin });
+      sendWS('RTM_COUNTER_BID', { amount: nextMin, teamId: r.rtmContext?.winnerTeamId });
     });
     document.getElementById('rtmCounterPassBtn')?.addEventListener('click', () =>
-      sendWS('RTM_COUNTER_PASS')
+      sendWS('RTM_COUNTER_PASS', { teamId: r.rtmContext?.winnerTeamId })
     );
 
     syncTimerRingOnce();
@@ -1319,7 +1539,7 @@ function updateArenaContent(bidIncreased = false) {
 
   // Right Rail: My Franchise HUD
   const myHud = document.getElementById('arenaMyHud');
-  const myTeam = r.teams.find((t) => t.id === r.myTeamId);
+  const myTeam = r.teams.find((t) => t.id === actingTeamId) || r.teams.find((t) => t.id === r.myTeamId);
   if (myHud && myTeam) {
     const roles = { BAT: 0, BOWL: 0, AR: 0, WK: 0 };
     for (const s of myTeam.squad) {
@@ -1398,8 +1618,8 @@ function renderRtmBannerHtml(r, myTeam, maxSafe) {
   if (!ctx) return '';
   const rtmTeam = r.teams.find((t) => t.id === ctx.rtmTeamId);
   const winnerTeam = r.teams.find((t) => t.id === ctx.winnerTeamId);
-  const isMyRtm = myTeam && myTeam.id === ctx.rtmTeamId;
-  const isMyCounter = myTeam && myTeam.id === ctx.winnerTeamId;
+  const isMyRtm = rtmTeam && ((myTeam && myTeam.id === ctx.rtmTeamId) || (r.localMode && !rtmTeam.isBot));
+  const isMyCounter = winnerTeam && ((myTeam && myTeam.id === ctx.winnerTeamId) || (r.localMode && !winnerTeam.isBot));
 
   if (r.roundState === 'RTM_OFFER' || r.roundState === 'RTM_FINAL') {
     const label =
@@ -1691,7 +1911,7 @@ function openSquadModal(teamId) {
   if (!team) return;
 
   appState.openSquadTeamId = teamId;
-  const isMine = team.id === r.myTeamId;
+  const isMine = team.id === r.myTeamId || (r.localMode && !team.isBot);
 
   document.getElementById('squadModalTitle').innerHTML = `
     <span style="display:inline-flex;align-items:center;gap:10px;">
@@ -1749,12 +1969,12 @@ function openSquadModal(teamId) {
     if (isMine) {
       body.querySelectorAll('[data-set-c]').forEach((btn) => {
         btn.addEventListener('click', () =>
-          sendWS('SET_LEADERSHIP', { captainId: btn.dataset.setC })
+          sendWS('SET_LEADERSHIP', { captainId: btn.dataset.setC, teamId: team.id })
         );
       });
       body.querySelectorAll('[data-set-vc]').forEach((btn) => {
         btn.addEventListener('click', () =>
-          sendWS('SET_LEADERSHIP', { viceCaptainId: btn.dataset.setVc })
+          sendWS('SET_LEADERSHIP', { viceCaptainId: btn.dataset.setVc, teamId: team.id })
         );
       });
     }
@@ -1879,11 +2099,65 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+/* ==================== ONLINE SERVER CONFIG MODAL ==================== */
+function openServerModal(msg = '') {
+  const input = document.getElementById('serverUrlInput');
+  const status = document.getElementById('serverStatusText');
+  if (input) input.value = getServerBase();
+  if (status) status.textContent = msg;
+  document.getElementById('serverModal').hidden = false;
+}
+
+document.getElementById('onlineServerBtn')?.addEventListener('click', () => openServerModal());
+document.getElementById('closeServerModalBtn')?.addEventListener('click', () => {
+  document.getElementById('serverModal').hidden = true;
+});
+document.getElementById('serverModal')?.addEventListener('click', (e) => {
+  if (e.target.id === 'serverModal') e.target.hidden = true;
+});
+
+document.getElementById('clearServerBtn')?.addEventListener('click', () => {
+  localStorage.removeItem(SERVER_URL_KEY);
+  appState.serverBaseUrl = IS_HTTP_ORIGIN ? location.origin : '';
+  const input = document.getElementById('serverUrlInput');
+  if (input) input.value = appState.serverBaseUrl;
+  document.getElementById('serverStatusText').textContent = 'Cleared saved URL.';
+});
+
+document.getElementById('serverConfigForm')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const input = document.getElementById('serverUrlInput');
+  const status = document.getElementById('serverStatusText');
+  let url = (input.value || '').trim().replace(/\/+$/, '');
+  if (!url) return;
+  if (!/^https?:\/\//i.test(url)) {
+    url = 'https://' + url;
+    input.value = url;
+  }
+  status.textContent = 'Testing connection (free cloud hosts may take up to 20s)...';
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 25000);
+    const res = await fetch(`${url}/api/health`, { signal: ctrl.signal });
+    clearTimeout(t);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    appState.serverBaseUrl = url;
+    localStorage.setItem(SERVER_URL_KEY, url);
+    status.textContent = 'Connected! Ready for online multiplayer.';
+    showToast('Online server connected!');
+    setTimeout(() => {
+      document.getElementById('serverModal').hidden = true;
+    }, 600);
+  } catch (err) {
+    status.textContent = `Could not connect (${err.message}). Offline mode still works anytime!`;
+  }
+});
+
 /* ==================== PWA INSTALL & SERVICE WORKER ==================== */
 let deferredInstallPrompt = null;
 const installAppBtn = document.getElementById('installAppBtn');
 const downloadApkLink = document.getElementById('downloadApkLink');
-if (window.AndroidTTS) {
+if (window.AndroidTTS || !IS_HTTP_ORIGIN) {
   if (downloadApkLink) downloadApkLink.hidden = true;
   if (installAppBtn) installAppBtn.hidden = true;
 }
@@ -1902,30 +2176,30 @@ installAppBtn?.addEventListener('click', async () => {
   installAppBtn.hidden = true;
 });
 
-if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('/sw.js').catch(() => {});
+if (IS_HTTP_ORIGIN && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js').catch(() => {});
 }
 
 /* ==================== BOOTSTRAP ==================== */
 async function init() {
-  try {
-    const [meta, playersRes] = await Promise.all([
-      apiFetch('/api/meta'),
-      apiFetch('/api/players'),
-    ]);
-    appState.meta = meta;
-    appState.allPlayers = playersRes.players || [];
-    for (const pl of appState.allPlayers) {
-      appState.playersById.set(pl.id, pl);
-    }
+  // Always populate local 254-player pool & franchises immediately so offline mode works with 0 network
+  const setSel = document.getElementById('playerSetFilter');
+  for (const s of SET_ORDER) {
+    const opt = document.createElement('option');
+    opt.value = s.id;
+    opt.textContent = s.label;
+    setSel.appendChild(opt);
+  }
 
-    const setSel = document.getElementById('playerSetFilter');
-    for (const s of meta.sets || []) {
-      const opt = document.createElement('option');
-      opt.value = s.id;
-      opt.textContent = s.label;
-      setSel.appendChild(opt);
-    }
+  const base = getServerBase();
+  if (base) {
+    // Try fetching server metadata (e.g. LAN IPs) without blocking offline launch
+    fetch(`${base}/api/meta`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((meta) => {
+        if (meta) appState.meta = { ...appState.meta, ...meta };
+      })
+      .catch(() => {});
 
     const savedRoom = sessionStorage.getItem('ipl_auction_room_code');
     if (savedRoom) {
@@ -1941,17 +2215,16 @@ async function init() {
         sessionStorage.removeItem('ipl_auction_room_code');
       }
     }
-
-    renderCurrentView();
-  } catch (err) {
-    showToast(`Failed to connect to server: ${err.message}`);
   }
+
+  renderCurrentView();
 }
 
-// Keep cloud hosts (like Render free tier) awake while a player is inside an auction room
+// Keep cloud hosts (like Render free tier) awake while a player is inside an online auction room
 setInterval(() => {
-  if (appState.room) {
-    fetch('/api/health', { cache: 'no-store' }).catch(() => {});
+  const base = getServerBase();
+  if (base && appState.room && appState.transportMode === 'ONLINE') {
+    fetch(`${base}/api/health`, { cache: 'no-store' }).catch(() => {});
   }
 }, 4 * 60 * 1000);
 

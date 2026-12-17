@@ -8,13 +8,13 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="IPL Auction" />
   <title>IPL Auction — Liquid Glass Edition</title>
-  <link rel="manifest" href="/manifest.json" />
-  <link rel="icon" type="image/svg+xml" href="/assets/icon.svg" />
-  <link rel="apple-touch-icon" href="/assets/icon.svg" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./assets/icon.svg" />
+  <link rel="apple-touch-icon" href="./assets/icon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles/liquid-glass.css" />
+  <link rel="stylesheet" href="./styles/liquid-glass.css" />
 </head>
 <body>
   <!-- Ambient Black & Light-Red Liquid Glass Background -->
@@ -42,9 +42,12 @@
     </div>
 
     <div class="nav-actions">
-      <a class="glass-btn btn-sm btn-primary" id="downloadApkLink" href="/downloads/IPL-Auction-Liquid-Glass.apk" download="IPL-Auction-Liquid-Glass.apk" style="text-decoration:none;">
+      <a class="glass-btn btn-sm btn-primary" id="downloadApkLink" href="./downloads/IPL-Auction-Liquid-Glass.apk" download="IPL-Auction-Liquid-Glass.apk" style="text-decoration:none;">
         📱 Download APK
       </a>
+      <button class="glass-btn btn-sm" id="onlineServerBtn" type="button" title="Configure Online Server URL">
+        🌐 Server
+      </button>
       <button class="glass-btn btn-sm btn-primary" id="installAppBtn" type="button" hidden>
         📲 Install App
       </button>
@@ -107,6 +110,30 @@
     </div>
   </div>
 
-  <script type="module" src="/js/app.js"></script>
+  <!-- Modal: Configure Online Server URL -->
+  <div id="serverModal" class="modal-backdrop" hidden>
+    <div class="modal-dialog glass-surface glass-modal modal-md">
+      <div class="modal-header">
+        <div>
+          <h2>Online Multiplayer Server</h2>
+          <p class="muted">Optional — only needed when playing online with friends on separate phones. Offline mode works anytime without a server.</p>
+        </div>
+        <button class="glass-btn btn-icon" id="closeServerModalBtn" type="button">✕</button>
+      </div>
+      <form id="serverConfigForm" class="form-stack">
+        <div>
+          <label class="field-label" for="serverUrlInput">Cloud / Wi-Fi Server URL</label>
+          <input id="serverUrlInput" class="glass-input" type="url" placeholder="https://your-app.onrender.com" />
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;">
+          <button class="glass-btn btn-primary" type="submit">Save & Test Connection</button>
+          <button class="glass-btn" id="clearServerBtn" type="button">Clear Saved URL</button>
+        </div>
+        <div id="serverStatusText" class="muted" style="font-size:0.84rem;"></div>
+      </form>
+    </div>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
 </body>
 </html>

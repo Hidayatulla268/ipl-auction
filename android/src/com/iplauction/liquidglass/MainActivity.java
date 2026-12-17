@@ -17,6 +17,7 @@ import android.webkit.WebViewClient;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
+    private static final String ENTRY_URL = "file:///android_asset/web/index.html";
     private WebView webView;
     private TextToSpeech tts;
     private boolean ttsReady = false;
@@ -34,6 +35,9 @@ public class MainActivity extends Activity {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
+        settings.setAllowFileAccess(true);
+        settings.setAllowFileAccessFromFileURLs(true);
+        settings.setAllowUniversalAccessFromFileURLs(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         settings.setLoadWithOverviewMode(true);
@@ -46,13 +50,14 @@ public class MainActivity extends Activity {
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public void onReceivedError(WebView view, WebResourceRequest req, WebResourceError err) {
-                if (req.isForMainFrame()) {
-                    view.loadUrl("file:///android_asset/launcher.html?failed=1");
+                if (req.isForMainFrame() && req.getUrl() != null
+                        && !"file".equalsIgnoreCase(req.getUrl().getScheme())) {
+                    view.loadUrl(ENTRY_URL);
                 }
             }
         });
 
-        webView.loadUrl("file:///android_asset/launcher.html");
+        webView.loadUrl(ENTRY_URL);
     }
 
     private void initFemaleTts() {

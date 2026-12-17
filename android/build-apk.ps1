@@ -22,6 +22,15 @@ $env:PATH = "$jbr;$env:PATH"
 if (Test-Path $buildDir) { Remove-Item -Recurse -Force $buildDir }
 New-Item -ItemType Directory -Force -Path "$buildDir\res_flat", "$buildDir\gen", "$buildDir\classes", "$buildDir\dex" | Out-Null
 
+# Bundle latest offline web app into android/assets/web (excluding downloads/)
+$webAssets = Join-Path $androidDir 'assets\web'
+if (Test-Path $webAssets) { Remove-Item -Recurse -Force $webAssets }
+New-Item -ItemType Directory -Force -Path $webAssets | Out-Null
+$publicDir = Join-Path $root 'public'
+Get-ChildItem $publicDir | Where-Object { $_.Name -ne 'downloads' } | ForEach-Object {
+  Copy-Item $_.FullName -Destination $webAssets -Recurse -Force
+}
+
 Write-Host '1/6 Compiling Android resources...'
 & $aapt2 compile --dir "$androidDir\res" -o "$buildDir\res_flat"
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 compile failed' }
