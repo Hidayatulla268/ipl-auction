@@ -1,0 +1,7 @@
+.git
+node_modules
+android/build
+android/assets/web
+android/debug.keystore
+test
+.DS_Store
