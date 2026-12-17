@@ -42,14 +42,8 @@
     </div>
 
     <div class="nav-actions">
-      <a class="glass-btn btn-sm btn-primary" id="downloadApkLink" href="./downloads/IPL-Auction-Liquid-Glass.apk" download="IPL-Auction-Liquid-Glass.apk" style="text-decoration:none;">
-        📱 Download APK
-      </a>
-      <button class="glass-btn btn-sm" id="onlineServerBtn" type="button" title="Configure Online Server URL">
+      <button class="glass-btn btn-sm" id="onlineServerBtn" type="button" title="Online / Offline Connection Settings">
         🌐 Server
-      </button>
-      <button class="glass-btn btn-sm btn-primary" id="installAppBtn" type="button" hidden>
-        📲 Install App
       </button>
       <button class="glass-btn btn-sm" id="openPlayersDirBtn" type="button">
         <span>📋</span> Players Pool
@@ -115,19 +109,20 @@
     <div class="modal-dialog glass-surface glass-modal modal-md">
       <div class="modal-header">
         <div>
-          <h2>Online Multiplayer Server</h2>
-          <p class="muted">Optional — only needed when playing online with friends on separate phones. Offline mode works anytime without a server.</p>
+          <h2>Online / Offline Connection</h2>
+          <p class="muted">When a live server link is reachable, cards run Online. If unreachable or cleared, the app automatically switches to Offline Mode.</p>
         </div>
         <button class="glass-btn btn-icon" id="closeServerModalBtn" type="button">✕</button>
       </div>
       <form id="serverConfigForm" class="form-stack">
         <div>
-          <label class="field-label" for="serverUrlInput">Cloud / Wi-Fi Server URL</label>
-          <input id="serverUrlInput" class="glass-input" type="url" placeholder="https://your-app.onrender.com" />
+          <label class="field-label" for="serverUrlInput">Online Server URL</label>
+          <input id="serverUrlInput" class="glass-input" type="url" placeholder="https://ipl-auction-liquid-glass.onrender.com" />
         </div>
         <div style="display:flex;gap:10px;flex-wrap:wrap;">
-          <button class="glass-btn btn-primary" type="submit">Save & Test Connection</button>
-          <button class="glass-btn" id="clearServerBtn" type="button">Clear Saved URL</button>
+          <button class="glass-btn btn-primary" type="submit">Save &amp; Connect Online</button>
+          <button class="glass-btn" id="useDefaultServerBtn" type="button">Use Render Link</button>
+          <button class="glass-btn" id="clearServerBtn" type="button">Switch to Offline</button>
         </div>
         <div id="serverStatusText" class="muted" style="font-size:0.84rem;"></div>
       </form>

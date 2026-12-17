@@ -12,6 +12,15 @@ import { RoomManager } from '../shared/roomManager.js';
 const IS_HTTP_ORIGIN =
   location.protocol === 'http:' || location.protocol === 'https:';
 const SERVER_URL_KEY = 'ipl_auction_server_url';
+const DEFAULT_CLOUD_SERVER_URL = 'https://ipl-auction-liquid-glass.onrender.com';
+const OFFLINE_ONLY_SENTINEL = '__OFFLINE__';
+
+function resolveInitialServerUrl() {
+  const saved = localStorage.getItem(SERVER_URL_KEY);
+  if (saved === OFFLINE_ONLY_SENTINEL) return '';
+  if (saved) return saved;
+  return IS_HTTP_ORIGIN ? location.origin : DEFAULT_CLOUD_SERVER_URL;
+}
 
 const localRoomManager = new RoomManager();
 const localVirtualWs = {
@@ -119,9 +128,8 @@ function resetClientSession() {
 }
 
 function getServerBase() {
-  if (appState.serverBaseUrl) return appState.serverBaseUrl.replace(/\/+$/, '');
-  if (IS_HTTP_ORIGIN) return location.origin;
-  return '';
+  if (!appState.serverBaseUrl) return '';
+  return appState.serverBaseUrl.replace(/\/+$/, '');
 }
 
 function getActingTeamId() {
@@ -153,15 +161,22 @@ const appState = {
   meta: { franchises: IPL_FRANCHISES, sets: SET_ORDER, totalPlayers: IPL_PLAYERS.length, lanUrls: [] },
   allPlayers: IPL_PLAYERS,
   playersById: new Map(IPL_PLAYERS.map((p) => [p.id, p])),
-  serverBaseUrl: IS_HTTP_ORIGIN ? location.origin : localStorage.getItem(SERVER_URL_KEY) || '',
+  serverBaseUrl: resolveInitialServerUrl(),
+  connectionState: 'CHECKING', // CHECKING | ONLINE | OFFLINE
   transportMode: 'ONLINE', // ONLINE | LOCAL
   activeSeatTeamId: null,
   room: null,
   ws: null,
   serverClockOffset: 0,
-  selectedOfflineFranchise: 'RCB',
   selectedCreateFranchise: 'RCB',
   selectedJoinFranchise: '',
+  draftCreateOwner: 'Manager 1',
+  draftCreatePurse: '100',
+  draftCreateTimer: '12',
+  draftCreateAi: '5',
+  draftJoinOwner: '',
+  draftJoinCode: '',
+  draftPassFriends: '2',
   renderedView: null,
   lastBidCount: 0,
   lastPlayerId: null,
@@ -194,16 +209,22 @@ function showToast(msg) {
 async function apiFetch(path, options = {}) {
   const base = getServerBase();
   if (!base) {
-    openServerModal('Enter your cloud/Wi-Fi server URL to play online, or use Play Offline above.');
-    throw new Error('No online server URL configured');
+    throw new Error('No online server link configured');
   }
-  const res = await fetch(`${base}${path}`, {
-    headers: { 'Content-Type': 'application/json' },
-    ...options,
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Request failed');
-  return data;
+  const ctrl = new AbortController();
+  const timeout = setTimeout(() => ctrl.abort(), 15000);
+  try {
+    const res = await fetch(`${base}${path}`, {
+      headers: { 'Content-Type': 'application/json' },
+      signal: ctrl.signal,
+      ...options,
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Request failed');
+    return data;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 function sendWS(type, payload = {}) {
@@ -362,7 +383,102 @@ function spawnFloatingReaction(label) {
   setTimeout(() => el.remove(), 2200);
 }
 
+function isEffectiveOnline() {
+  return appState.connectionState !== 'OFFLINE' && Boolean(getServerBase());
+}
+
+function updateServerNavButton() {
+  const btn = document.getElementById('onlineServerBtn');
+  if (!btn) return;
+  if (!getServerBase() || appState.connectionState === 'OFFLINE') {
+    btn.textContent = '⚡ Offline';
+    btn.title = 'Offline Mode (No online server connected) — click to configure';
+  } else if (appState.connectionState === 'ONLINE') {
+    btn.textContent = '🟢 Online';
+    btn.title = `Connected: ${getServerBase()}`;
+  } else {
+    btn.textContent = '🟡 Connecting';
+    btn.title = `Checking ${getServerBase()}...`;
+  }
+}
+
+let activeConnectivityProbe = null;
+function setConnectionState(nextState, { silent = false } = {}) {
+  const prevEffective = isEffectiveOnline();
+  const prevState = appState.connectionState;
+  appState.connectionState = nextState;
+  updateServerNavButton();
+
+  const nextEffective = isEffectiveOnline();
+  if (!appState.room && (prevEffective !== nextEffective || prevState !== nextState)) {
+    // Capture current draft values before updating Home cards
+    const cOwner = document.getElementById('createOwnerInput');
+    const cPurse = document.getElementById('createPurseSelect');
+    const cTimer = document.getElementById('createTimerSelect');
+    const cAi = document.getElementById('createAiSelect');
+    const jOwner = document.getElementById('joinOwnerInput');
+    const jCode = document.getElementById('joinCodeInput');
+    const pFriends = document.getElementById('passFriendsCountSelect');
+    if (cOwner) appState.draftCreateOwner = cOwner.value;
+    if (cPurse) appState.draftCreatePurse = cPurse.value;
+    if (cTimer) appState.draftCreateTimer = cTimer.value;
+    if (cAi) appState.draftCreateAi = cAi.value;
+    if (jOwner) appState.draftJoinOwner = jOwner.value;
+    if (jCode) appState.draftJoinCode = jCode.value;
+    if (pFriends) appState.draftPassFriends = pFriends.value;
+
+    appState.renderedView = null;
+    renderCurrentView();
+    if (!silent && prevState !== 'CHECKING' && prevEffective !== nextEffective) {
+      showToast(
+        nextEffective
+          ? 'Online server connected — switched to Online Mode!'
+          : 'No online server connection — switched to Offline Mode!'
+      );
+    }
+  }
+}
+
+async function checkServerConnectivity({ timeoutMs = 12000, silent = false } = {}) {
+  if (activeConnectivityProbe) return activeConnectivityProbe;
+  const base = getServerBase();
+  if (!base || navigator.onLine === false) {
+    setConnectionState('OFFLINE', { silent });
+    return false;
+  }
+
+  activeConnectivityProbe = (async () => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch(`${base}/api/health`, {
+        cache: 'no-store',
+        signal: ctrl.signal,
+      });
+      clearTimeout(timer);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setConnectionState('ONLINE', { silent });
+      fetch(`${base}/api/meta`, { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((meta) => {
+          if (meta) appState.meta = { ...appState.meta, ...meta };
+        })
+        .catch(() => {});
+      return true;
+    } catch {
+      clearTimeout(timer);
+      setConnectionState('OFFLINE', { silent });
+      return false;
+    } finally {
+      activeConnectivityProbe = null;
+    }
+  })();
+
+  return activeConnectivityProbe;
+}
+
 function updateTopNav() {
+  updateServerNavButton();
   const r = appState.room;
   if (!r) {
     navRoomBadge.hidden = true;
@@ -411,91 +527,87 @@ function renderPlayerPhotoImg(player, className = 'player-photo-img') {
   )}" src="${fallback}" alt="${escapeHtml(player.name)}" />`;
 }
 
-/* ==================== HOME VIEW ==================== */
+function startLocalOfflineRoom({
+  ownerName,
+  franchiseId,
+  purseCr = 100,
+  aiCount = 0,
+  extraHumans = 0,
+}) {
+  localRoomManager.shutdown();
+  appState.transportMode = 'LOCAL';
+  const room = localRoomManager.createRoom({
+    hostClientId: appState.clientId,
+    ownerName: ownerName || 'Manager 1',
+    franchiseId: franchiseId || 'RCB',
+    settings: { purseCr, bidTimerSec: 12 },
+    localMode: true,
+  });
+
+  localRoomManager.attachSocket(localVirtualWs, room.code, appState.clientId);
+  for (let i = 0; i < extraHumans; i++) {
+    localRoomManager.handleMessage(localVirtualWs, {
+      type: 'ADD_HUMAN_SEAT',
+      ownerName: `Friend ${i + 2}`,
+    });
+  }
+  for (let i = 0; i < aiCount; i++) {
+    localRoomManager.handleMessage(localVirtualWs, { type: 'ADD_AI_BOT' });
+  }
+  const snap = localRoomManager.getRoomSnapshot(room, appState.clientId);
+  appState.activeSeatTeamId = snap.myTeamId;
+  onRoomStateUpdate(snap);
+}
+
+/* ==================== HOME VIEW (2 ADAPTIVE CARDS) ==================== */
 function renderHomeView() {
   const urlCode = new URLSearchParams(location.search).get('room') || '';
+  if (urlCode && !appState.draftJoinCode) {
+    appState.draftJoinCode = urlCode.toUpperCase();
+  }
   const franchises = appState.meta.franchises || [];
+  const isOnline = isEffectiveOnline();
+  const statusLabel =
+    appState.connectionState === 'ONLINE'
+      ? '🟢 ONLINE CONNECTED'
+      : appState.connectionState === 'CHECKING'
+      ? '🟡 CONNECTING TO ARENA...'
+      : '⚡ OFFLINE MODE (AUTO)';
+  const statusPillClass =
+    appState.connectionState === 'ONLINE'
+      ? 'pill-green'
+      : appState.connectionState === 'CHECKING'
+      ? 'pill-amber'
+      : 'pill-red';
 
   appRoot.innerHTML = `
     <section class="hero-banner">
-      <span class="glass-pill pill-red">⚡ 254 REAL IPL PLAYERS • PLAY OFFLINE OR ONLINE</span>
+      <span class="glass-pill ${statusPillClass}" id="homeStatusPill">${statusLabel} • ${
+    appState.meta.totalPlayers || 254
+  } REAL IPL PLAYERS</span>
       <h1>The IPL Mega Auction<br />Reimagined in Liquid Glass</h1>
       <p>
-        Play 100% offline against smart AI Franchises or Pass &amp; Play with friends on one phone,
-        or connect online to bid across separate phones from ${
-          appState.meta.totalPlayers || 254
-        } real IPL stars.
+        ${
+          isOnline
+            ? 'Connected to the live online server — host or join a multi-phone auction room with friends (auto-switches offline if connection drops).'
+            : 'No online server connected — automatically switched to Offline Mode for Solo vs AI or Pass &amp; Play (auto-switches online when connected).'
+        }
       </p>
-    </section>
-
-    <section class="glass-surface glass-card liquid-sheen offline-hero-card">
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:14px;">
-        <div>
-          <h2 style="margin:0;">⚡ Play Offline (No Internet / No Server Needed)</h2>
-          <div class="muted" style="font-size:0.86rem;">Solo vs AI Franchises or Local Pass &amp; Play on one device</div>
-        </div>
-        <span class="glass-pill pill-green">Works 100% Offline</span>
-      </div>
-      <form id="offlineRoomForm" class="offline-form-grid">
-        <div class="form-stack">
-          <div>
-            <label class="field-label" for="offlineOwnerInput">Your Name</label>
-            <input id="offlineOwnerInput" class="glass-input" required maxlength="22" value="Manager 1" placeholder="e.g. Aarav" />
-          </div>
-          <div class="settings-row">
-            <div>
-              <label class="field-label" for="offlinePurseSelect">Purse</label>
-              <select id="offlinePurseSelect" class="glass-input">
-                <option value="100" selected>₹100 Cr</option>
-                <option value="120">₹120 Cr</option>
-                <option value="80">₹80 Cr</option>
-              </select>
-            </div>
-            <div>
-              <label class="field-label" for="offlineAiSelect">AI Franchises</label>
-              <select id="offlineAiSelect" class="glass-input">
-                <option value="0">0 (Pass & Play)</option>
-                <option value="3">3 AI Teams</option>
-                <option value="5" selected>5 AI Teams</option>
-                <option value="7">7 AI Teams</option>
-                <option value="9">9 AI Teams (Full 10)</option>
-              </select>
-            </div>
-          </div>
-          <button type="submit" class="glass-btn btn-primary">
-            🏏 Start Offline Auction
-          </button>
-        </div>
-
-        <div>
-          <label class="field-label">Pick Your IPL Franchise</label>
-          <div class="franchise-grid" id="offlineFranchiseGrid">
-            ${franchises
-              .map(
-                (f) => `
-              <button type="button" class="franchise-chip ${
-                appState.selectedOfflineFranchise === f.id ? 'selected' : ''
-              }" data-fid="${escapeHtml(f.id)}">
-                <img class="team-logo-img" src="${getTeamLogoUrl(f.id)}" alt="${escapeHtml(f.short)}" />
-                <span>${escapeHtml(f.short)}</span>
-              </button>`
-              )
-              .join('')}
-          </div>
-        </div>
-      </form>
     </section>
 
     <section class="home-grid">
       <div class="glass-surface glass-card liquid-sheen">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
-          <h2 style="margin:0;">Create Online Room</h2>
-          <span class="glass-pill pill-red">Multi-Phone Host</span>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:14px;">
+          <h2 style="margin:0;">${isOnline ? 'Create Online Room' : 'Create Offline Room'}</h2>
+          <span class="glass-pill ${isOnline ? 'pill-green' : 'pill-red'}">${
+    isOnline ? 'Online Host' : 'Auto-Offline • AI / Solo'
+  }</span>
         </div>
         <form id="createRoomForm" class="form-stack">
           <div>
             <label class="field-label" for="createOwnerInput">Your Name</label>
-            <input id="createOwnerInput" class="glass-input" required maxlength="22" placeholder="e.g. Aarav" />
+            <input id="createOwnerInput" class="glass-input" required maxlength="22"
+              value="${escapeHtml(appState.draftCreateOwner)}" placeholder="e.g. Aarav" />
           </div>
           <div>
             <label class="field-label">Pick Your IPL Franchise</label>
@@ -517,101 +629,133 @@ function renderHomeView() {
             <div>
               <label class="field-label" for="createPurseSelect">Starting Purse</label>
               <select id="createPurseSelect" class="glass-input">
-                <option value="100" selected>₹100 Cr (Standard)</option>
-                <option value="120">₹120 Cr (Mega)</option>
-                <option value="80">₹80 Cr (Tight)</option>
+                <option value="100" ${appState.draftCreatePurse === '100' ? 'selected' : ''}>₹100 Cr (Standard)</option>
+                <option value="120" ${appState.draftCreatePurse === '120' ? 'selected' : ''}>₹120 Cr (Mega)</option>
+                <option value="80" ${appState.draftCreatePurse === '80' ? 'selected' : ''}>₹80 Cr (Tight)</option>
               </select>
             </div>
-            <div>
-              <label class="field-label" for="createTimerSelect">Bid Clock</label>
-              <select id="createTimerSelect" class="glass-input">
-                <option value="12" selected>12s per player</option>
-                <option value="8">8s (Blitz)</option>
-                <option value="15">15s (Relaxed)</option>
-                <option value="20">20s (Deep Think)</option>
-              </select>
-            </div>
+            ${
+              isOnline
+                ? `
+              <div>
+                <label class="field-label" for="createTimerSelect">Bid Clock</label>
+                <select id="createTimerSelect" class="glass-input">
+                  <option value="12" ${appState.draftCreateTimer === '12' ? 'selected' : ''}>12s per player</option>
+                  <option value="8" ${appState.draftCreateTimer === '8' ? 'selected' : ''}>8s (Blitz)</option>
+                  <option value="15" ${appState.draftCreateTimer === '15' ? 'selected' : ''}>15s (Relaxed)</option>
+                  <option value="20" ${appState.draftCreateTimer === '20' ? 'selected' : ''}>20s (Deep Think)</option>
+                </select>
+              </div>`
+                : `
+              <div>
+                <label class="field-label" for="createAiSelect">AI Franchises</label>
+                <select id="createAiSelect" class="glass-input">
+                  <option value="0" ${appState.draftCreateAi === '0' ? 'selected' : ''}>0 (Solo / Custom)</option>
+                  <option value="3" ${appState.draftCreateAi === '3' ? 'selected' : ''}>3 AI Teams</option>
+                  <option value="5" ${appState.draftCreateAi === '5' ? 'selected' : ''}>5 AI Teams</option>
+                  <option value="7" ${appState.draftCreateAi === '7' ? 'selected' : ''}>7 AI Teams</option>
+                  <option value="9" ${appState.draftCreateAi === '9' ? 'selected' : ''}>9 AI Teams (Full 10)</option>
+                </select>
+              </div>`
+            }
           </div>
           <button type="submit" class="glass-btn btn-primary" style="margin-top:4px;">
-            🔨 Launch Auction Room
+            ${isOnline ? '🔨 Launch Online Room' : '⚡ Start Offline Auction'}
           </button>
         </form>
       </div>
 
       <div class="glass-surface glass-card liquid-sheen">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
-          <h2 style="margin:0;">Join Friends' Room</h2>
-          <span class="glass-pill">Player</span>
-        </div>
-        <form id="joinRoomForm" class="form-stack">
-          <div>
-            <label class="field-label" for="joinCodeInput">Room Code</label>
-            <input id="joinCodeInput" class="glass-input" required maxlength="8"
-              value="${escapeHtml(urlCode.toUpperCase())}"
-              placeholder="Enter 5-letter code (e.g. X7K9P)"
-              style="text-transform:uppercase;letter-spacing:0.16em;font-weight:700;" />
+        ${
+          isOnline
+            ? `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:14px;">
+            <h2 style="margin:0;">Join Friends' Room</h2>
+            <span class="glass-pill pill-green">Online Player</span>
           </div>
-          <div>
-            <label class="field-label" for="joinOwnerInput">Your Name</label>
-            <input id="joinOwnerInput" class="glass-input" required maxlength="22" placeholder="e.g. Riya" />
-          </div>
-          <div>
-            <label class="field-label">Preferred Franchise (Optional)</label>
-            <div class="franchise-grid" id="joinFranchiseGrid">
-              ${franchises
-                .map(
-                  (f) => `
-                <button type="button" class="franchise-chip ${
-                  appState.selectedJoinFranchise === f.id ? 'selected' : ''
-                }" data-fid="${escapeHtml(f.id)}">
-                  <img class="team-logo-img" src="${getTeamLogoUrl(f.id)}" alt="${escapeHtml(f.short)}" />
-                  <span>${escapeHtml(f.short)}</span>
-                </button>`
-                )
-                .join('')}
+          <form id="joinRoomForm" class="form-stack">
+            <div>
+              <label class="field-label" for="joinCodeInput">Room Code</label>
+              <input id="joinCodeInput" class="glass-input" required maxlength="8"
+                value="${escapeHtml(appState.draftJoinCode)}"
+                placeholder="Enter 5-letter code (e.g. X7K9P)"
+                style="text-transform:uppercase;letter-spacing:0.16em;font-weight:700;" />
             </div>
+            <div>
+              <label class="field-label" for="joinOwnerInput">Your Name</label>
+              <input id="joinOwnerInput" class="glass-input" required maxlength="22"
+                value="${escapeHtml(appState.draftJoinOwner)}" placeholder="e.g. Riya" />
+            </div>
+            <div>
+              <label class="field-label">Preferred Franchise (Optional)</label>
+              <div class="franchise-grid" id="joinFranchiseGrid">
+                ${franchises
+                  .map(
+                    (f) => `
+                  <button type="button" class="franchise-chip ${
+                    appState.selectedJoinFranchise === f.id ? 'selected' : ''
+                  }" data-fid="${escapeHtml(f.id)}">
+                    <img class="team-logo-img" src="${getTeamLogoUrl(f.id)}" alt="${escapeHtml(f.short)}" />
+                    <span>${escapeHtml(f.short)}</span>
+                  </button>`
+                  )
+                  .join('')}
+              </div>
+            </div>
+            <button type="submit" class="glass-btn btn-primary" style="margin-top:4px;">
+              ⚡ Enter Online Room
+            </button>
+          </form>`
+            : `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:14px;">
+            <h2 style="margin:0;">Pass &amp; Play (1 Phone)</h2>
+            <span class="glass-pill">Offline Friends</span>
           </div>
-          <button type="submit" class="glass-btn btn-primary" style="margin-top:4px;">
-            ⚡ Enter Auction Room
-          </button>
-        </form>
+          <form id="passPlayForm" class="form-stack">
+            <div class="muted" style="font-size:0.84rem;line-height:1.45;">
+              Bid turn-by-turn with friends on this device. When an online link is reachable, this card automatically switches back to Join Online Room.
+            </div>
+            <div class="settings-row">
+              <div>
+                <label class="field-label" for="joinOwnerInput">Host Name</label>
+                <input id="joinOwnerInput" class="glass-input" required maxlength="22"
+                  value="${escapeHtml(appState.draftJoinOwner || 'Friend 1')}" placeholder="e.g. Aarav" />
+              </div>
+              <div>
+                <label class="field-label" for="passFriendsCountSelect">Local Friends</label>
+                <select id="passFriendsCountSelect" class="glass-input">
+                  <option value="2" ${appState.draftPassFriends === '2' ? 'selected' : ''}>2 Friends</option>
+                  <option value="3" ${appState.draftPassFriends === '3' ? 'selected' : ''}>3 Friends</option>
+                  <option value="4" ${appState.draftPassFriends === '4' ? 'selected' : ''}>4 Friends</option>
+                  <option value="5" ${appState.draftPassFriends === '5' ? 'selected' : ''}>5 Friends</option>
+                  <option value="6" ${appState.draftPassFriends === '6' ? 'selected' : ''}>6 Friends</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label class="field-label">Host Franchise</label>
+              <div class="franchise-grid" id="joinFranchiseGrid">
+                ${franchises
+                  .map(
+                    (f) => `
+                  <button type="button" class="franchise-chip ${
+                    (appState.selectedJoinFranchise || 'CSK') === f.id ? 'selected' : ''
+                  }" data-fid="${escapeHtml(f.id)}">
+                    <img class="team-logo-img" src="${getTeamLogoUrl(f.id)}" alt="${escapeHtml(f.short)}" />
+                    <span>${escapeHtml(f.short)}</span>
+                  </button>`
+                  )
+                  .join('')}
+              </div>
+            </div>
+            <button type="submit" class="glass-btn btn-primary" style="margin-top:4px;">
+              👥 Start Pass &amp; Play
+            </button>
+          </form>`
+        }
       </div>
     </section>
   `;
-
-  document.getElementById('offlineFranchiseGrid').addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-fid]');
-    if (!btn) return;
-    appState.selectedOfflineFranchise = btn.dataset.fid;
-    document.querySelectorAll('#offlineFranchiseGrid .franchise-chip').forEach((el) => {
-      el.classList.toggle('selected', el.dataset.fid === appState.selectedOfflineFranchise);
-    });
-  });
-
-  document.getElementById('offlineRoomForm').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const ownerName = document.getElementById('offlineOwnerInput').value.trim() || 'Manager 1';
-    const purseCr = Number(document.getElementById('offlinePurseSelect').value);
-    const aiCount = Number(document.getElementById('offlineAiSelect').value);
-
-    localRoomManager.shutdown();
-    appState.transportMode = 'LOCAL';
-    const room = localRoomManager.createRoom({
-      hostClientId: appState.clientId,
-      ownerName,
-      franchiseId: appState.selectedOfflineFranchise,
-      settings: { purseCr, bidTimerSec: 12 },
-      localMode: true,
-    });
-
-    localRoomManager.attachSocket(localVirtualWs, room.code, appState.clientId);
-    for (let i = 0; i < aiCount; i++) {
-      localRoomManager.handleMessage(localVirtualWs, { type: 'ADD_AI_BOT' });
-    }
-    const snap = localRoomManager.getRoomSnapshot(room, appState.clientId);
-    appState.activeSeatTeamId = snap.myTeamId;
-    onRoomStateUpdate(snap);
-  });
 
   document.getElementById('createFranchiseGrid').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-fid]');
@@ -625,18 +769,39 @@ function renderHomeView() {
   document.getElementById('joinFranchiseGrid').addEventListener('click', (e) => {
     const btn = e.target.closest('[data-fid]');
     if (!btn) return;
-    appState.selectedJoinFranchise =
-      appState.selectedJoinFranchise === btn.dataset.fid ? '' : btn.dataset.fid;
+    if (isOnline) {
+      appState.selectedJoinFranchise =
+        appState.selectedJoinFranchise === btn.dataset.fid ? '' : btn.dataset.fid;
+    } else {
+      appState.selectedJoinFranchise = btn.dataset.fid;
+    }
+    const activeFid = isOnline ? appState.selectedJoinFranchise : appState.selectedJoinFranchise || 'CSK';
     document.querySelectorAll('#joinFranchiseGrid .franchise-chip').forEach((el) => {
-      el.classList.toggle('selected', el.dataset.fid === appState.selectedJoinFranchise);
+      el.classList.toggle('selected', el.dataset.fid === activeFid);
     });
   });
 
   document.getElementById('createRoomForm').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const ownerName = document.getElementById('createOwnerInput').value.trim();
+    const ownerName = document.getElementById('createOwnerInput').value.trim() || 'Manager 1';
     const purseCr = Number(document.getElementById('createPurseSelect').value);
-    const bidTimerSec = Number(document.getElementById('createTimerSelect').value);
+    appState.draftCreateOwner = ownerName;
+    appState.draftCreatePurse = String(purseCr);
+
+    if (!isEffectiveOnline()) {
+      const aiCount = Number(document.getElementById('createAiSelect')?.value ?? 5);
+      appState.draftCreateAi = String(aiCount);
+      startLocalOfflineRoom({
+        ownerName,
+        franchiseId: appState.selectedCreateFranchise,
+        purseCr,
+        aiCount,
+      });
+      return;
+    }
+
+    const bidTimerSec = Number(document.getElementById('createTimerSelect')?.value || 12);
+    appState.draftCreateTimer = String(bidTimerSec);
     try {
       const data = await apiFetch('/api/rooms', {
         method: 'POST',
@@ -647,17 +812,27 @@ function renderHomeView() {
           settings: { purseCr, bidTimerSec },
         }),
       });
+      setConnectionState('ONLINE', { silent: true });
       connectWebSocket(data.code);
       onRoomStateUpdate(data.state);
     } catch (err) {
-      showToast(err.message);
+      setConnectionState('OFFLINE', { silent: true });
+      showToast(`Online server unreachable (${err.message}) — started Offline Mode!`);
+      startLocalOfflineRoom({
+        ownerName,
+        franchiseId: appState.selectedCreateFranchise,
+        purseCr,
+        aiCount: Number(appState.draftCreateAi || 5),
+      });
     }
   });
 
-  document.getElementById('joinRoomForm').addEventListener('submit', async (e) => {
+  document.getElementById('joinRoomForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const code = document.getElementById('joinCodeInput').value.trim().toUpperCase();
     const ownerName = document.getElementById('joinOwnerInput').value.trim();
+    appState.draftJoinCode = code;
+    appState.draftJoinOwner = ownerName;
     try {
       const data = await apiFetch('/api/rooms/join', {
         method: 'POST',
@@ -668,11 +843,30 @@ function renderHomeView() {
           franchiseId: appState.selectedJoinFranchise || undefined,
         }),
       });
+      setConnectionState('ONLINE', { silent: true });
       connectWebSocket(data.code);
       onRoomStateUpdate(data.state);
     } catch (err) {
-      showToast(err.message);
+      if (err.name === 'AbortError' || /fetch|network|link/i.test(err.message)) {
+        setConnectionState('OFFLINE');
+      } else {
+        showToast(err.message);
+      }
     }
+  });
+
+  document.getElementById('passPlayForm')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const ownerName = document.getElementById('joinOwnerInput').value.trim() || 'Friend 1';
+    const friendsCount = Math.max(2, Number(document.getElementById('passFriendsCountSelect').value || 2));
+    appState.draftJoinOwner = ownerName;
+    appState.draftPassFriends = String(friendsCount);
+    startLocalOfflineRoom({
+      ownerName,
+      franchiseId: appState.selectedJoinFranchise || 'CSK',
+      purseCr: 100,
+      extraHumans: friendsCount - 1,
+    });
   });
 }
 
@@ -686,7 +880,7 @@ function renderLobbyView(preserveFocus) {
   const lanBase =
     location.hostname === 'localhost' && appState.meta.lanUrls?.length
       ? appState.meta.lanUrls[0]
-      : location.origin;
+      : getServerBase() || location.origin;
   const inviteUrl = `${lanBase}/?room=${r.code}`;
   const activeId = preserveFocus ? document.activeElement?.id : null;
 
@@ -2104,7 +2298,13 @@ function openServerModal(msg = '') {
   const input = document.getElementById('serverUrlInput');
   const status = document.getElementById('serverStatusText');
   if (input) input.value = getServerBase();
-  if (status) status.textContent = msg;
+  if (status) {
+    status.textContent =
+      msg ||
+      (isEffectiveOnline()
+        ? `Connected: ${getServerBase()}`
+        : 'Currently in Offline Mode. Enter a server link or click "Use Render Link" to go online.');
+  }
   document.getElementById('serverModal').hidden = false;
 }
 
@@ -2117,11 +2317,22 @@ document.getElementById('serverModal')?.addEventListener('click', (e) => {
 });
 
 document.getElementById('clearServerBtn')?.addEventListener('click', () => {
-  localStorage.removeItem(SERVER_URL_KEY);
-  appState.serverBaseUrl = IS_HTTP_ORIGIN ? location.origin : '';
+  localStorage.setItem(SERVER_URL_KEY, OFFLINE_ONLY_SENTINEL);
+  appState.serverBaseUrl = '';
   const input = document.getElementById('serverUrlInput');
-  if (input) input.value = appState.serverBaseUrl;
-  document.getElementById('serverStatusText').textContent = 'Cleared saved URL.';
+  if (input) input.value = '';
+  setConnectionState('OFFLINE');
+  document.getElementById('serverStatusText').textContent =
+    'Switched to Offline Mode. Clear or add a link anytime to switch back online.';
+  setTimeout(() => {
+    document.getElementById('serverModal').hidden = true;
+  }, 500);
+});
+
+document.getElementById('useDefaultServerBtn')?.addEventListener('click', () => {
+  const input = document.getElementById('serverUrlInput');
+  if (input) input.value = DEFAULT_CLOUD_SERVER_URL;
+  document.getElementById('serverConfigForm')?.requestSubmit();
 });
 
 document.getElementById('serverConfigForm')?.addEventListener('submit', async (e) => {
@@ -2129,7 +2340,10 @@ document.getElementById('serverConfigForm')?.addEventListener('submit', async (e
   const input = document.getElementById('serverUrlInput');
   const status = document.getElementById('serverStatusText');
   let url = (input.value || '').trim().replace(/\/+$/, '');
-  if (!url) return;
+  if (!url) {
+    document.getElementById('clearServerBtn')?.click();
+    return;
+  }
   if (!/^https?:\/\//i.test(url)) {
     url = 'https://' + url;
     input.value = url;
@@ -2138,49 +2352,39 @@ document.getElementById('serverConfigForm')?.addEventListener('submit', async (e
   try {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), 25000);
-    const res = await fetch(`${url}/api/health`, { signal: ctrl.signal });
+    const res = await fetch(`${url}/api/health`, { cache: 'no-store', signal: ctrl.signal });
     clearTimeout(t);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     appState.serverBaseUrl = url;
     localStorage.setItem(SERVER_URL_KEY, url);
-    status.textContent = 'Connected! Ready for online multiplayer.';
+    setConnectionState('ONLINE', { silent: true });
+    status.textContent = 'Connected! Switched to Online Mode.';
     showToast('Online server connected!');
     setTimeout(() => {
       document.getElementById('serverModal').hidden = true;
-    }, 600);
+    }, 500);
   } catch (err) {
-    status.textContent = `Could not connect (${err.message}). Offline mode still works anytime!`;
+    appState.serverBaseUrl = url;
+    localStorage.setItem(SERVER_URL_KEY, url);
+    setConnectionState('OFFLINE', { silent: true });
+    status.textContent = `Server unreachable (${err.message}). Switched to Offline Mode automatically — will go online once reachable!`;
   }
 });
 
-/* ==================== PWA INSTALL & SERVICE WORKER ==================== */
-let deferredInstallPrompt = null;
-const installAppBtn = document.getElementById('installAppBtn');
-const downloadApkLink = document.getElementById('downloadApkLink');
-if (window.AndroidTTS || !IS_HTTP_ORIGIN) {
-  if (downloadApkLink) downloadApkLink.hidden = true;
-  if (installAppBtn) installAppBtn.hidden = true;
-}
-
-window.addEventListener('beforeinstallprompt', (e) => {
-  e.preventDefault();
-  deferredInstallPrompt = e;
-  if (installAppBtn) installAppBtn.hidden = false;
-});
-
-installAppBtn?.addEventListener('click', async () => {
-  if (!deferredInstallPrompt) return;
-  deferredInstallPrompt.prompt();
-  await deferredInstallPrompt.userChoice;
-  deferredInstallPrompt = null;
-  installAppBtn.hidden = true;
-});
-
+/* ==================== SERVICE WORKER (SILENT OFFLINE CACHE) ==================== */
 if (IS_HTTP_ORIGIN && 'serviceWorker' in navigator) {
   navigator.serviceWorker.register('./sw.js').catch(() => {});
 }
 
-/* ==================== BOOTSTRAP ==================== */
+/* ==================== AUTO ONLINE / OFFLINE DETECTION & BOOTSTRAP ==================== */
+window.addEventListener('online', () => {
+  checkServerConnectivity({ timeoutMs: 12000 });
+});
+
+window.addEventListener('offline', () => {
+  setConnectionState('OFFLINE');
+});
+
 async function init() {
   // Always populate local 254-player pool & franchises immediately so offline mode works with 0 network
   const setSel = document.getElementById('playerSetFilter');
@@ -2192,15 +2396,13 @@ async function init() {
   }
 
   const base = getServerBase();
-  if (base) {
-    // Try fetching server metadata (e.g. LAN IPs) without blocking offline launch
-    fetch(`${base}/api/meta`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((meta) => {
-        if (meta) appState.meta = { ...appState.meta, ...meta };
-      })
-      .catch(() => {});
+  if (!base || navigator.onLine === false) {
+    appState.connectionState = 'OFFLINE';
+  }
+  updateServerNavButton();
+  renderCurrentView();
 
+  if (base) {
     const savedRoom = sessionStorage.getItem('ipl_auction_room_code');
     if (savedRoom) {
       try {
@@ -2208,6 +2410,7 @@ async function init() {
           method: 'POST',
           body: JSON.stringify({ code: savedRoom, clientId: appState.clientId }),
         });
+        setConnectionState('ONLINE', { silent: true });
         connectWebSocket(joined.code);
         onRoomStateUpdate(joined.state);
         return;
@@ -2215,17 +2418,19 @@ async function init() {
         sessionStorage.removeItem('ipl_auction_room_code');
       }
     }
+    checkServerConnectivity({ timeoutMs: 12000 });
   }
-
-  renderCurrentView();
 }
 
-// Keep cloud hosts (like Render free tier) awake while a player is inside an online auction room
+// Auto-sync Home cards between Online & Offline, and keep Render awake during live online rooms
 setInterval(() => {
   const base = getServerBase();
-  if (base && appState.room && appState.transportMode === 'ONLINE') {
+  if (!base) return;
+  if (!appState.room) {
+    checkServerConnectivity({ timeoutMs: 10000 });
+  } else if (appState.transportMode === 'ONLINE') {
     fetch(`${base}/api/health`, { cache: 'no-store' }).catch(() => {});
   }
-}, 4 * 60 * 1000);
+}, 18 * 1000);
 
 init();
