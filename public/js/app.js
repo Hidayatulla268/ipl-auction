@@ -131,6 +131,12 @@ function resetClientSession() {
     voiceAnnouncer.stop();
   }
 
+  appState.lastServerStateAt = 0;
+  appState.lastStageSig = null;
+  appState.lastTeamsSig = null;
+  appState.lastUpNextSig = null;
+  appState.lastTimerRenderKey = null;
+  appState.staleSyncInFlight = false;
   updateTopNav();
   renderCurrentView();
 }
@@ -196,7 +202,13 @@ const appState = {
   lastHammerKey: null,
   lastReactionId: null,
   lastTickSec: null,
+  lastServerStateAt: 0,
+  lastStageSig: null,
+  lastTeamsSig: null,
+  lastUpNextSig: null,
+  lastTimerRenderKey: null,
   timerRaf: null,
+  staleSyncInFlight: false,
   openSquadTeamId: null,
 };
 
@@ -253,15 +265,54 @@ function sendWS(type, payload = {}) {
   }
   if (!appState.ws || appState.ws.readyState !== WebSocket.OPEN) {
     showToast('Reconnecting to auction room...');
+    if (appState.room && appState.transportMode === 'ONLINE') {
+      connectWebSocket(appState.room.code);
+    }
     return;
   }
-  appState.ws.send(JSON.stringify({ type, ...payload }));
+  try {
+    appState.ws.send(JSON.stringify({ type, ...payload }));
+  } catch {
+    if (appState.room && appState.transportMode === 'ONLINE') {
+      connectWebSocket(appState.room.code);
+    }
+  }
 }
 
+async function resyncOnlineRoom(roomCode) {
+  if (appState.staleSyncInFlight || appState.transportMode !== 'ONLINE' || !roomCode) return;
+  appState.staleSyncInFlight = true;
+  try {
+    const joined = await apiFetch('/api/rooms/join', {
+      method: 'POST',
+      body: JSON.stringify({ code: roomCode, clientId: appState.clientId }),
+    });
+    if (appState.transportMode === 'ONLINE') {
+      onRoomStateUpdate(joined.state);
+      if (!appState.ws || appState.ws.readyState !== WebSocket.OPEN) {
+        connectWebSocket(joined.code);
+      }
+    }
+  } catch (err) {
+    if (/not found/i.test(err.message || '')) {
+      showToast('Online auction room expired or ended on server.');
+      resetClientSession();
+    }
+  } finally {
+    appState.staleSyncInFlight = false;
+  }
+}
+
+let wsConnectTimeout = null;
 function connectWebSocket(roomCode, attempt = 0) {
   appState.transportMode = 'ONLINE';
+  if (wsConnectTimeout) {
+    clearTimeout(wsConnectTimeout);
+    wsConnectTimeout = null;
+  }
   if (appState.ws) {
     appState.ws.onclose = null;
+    appState.ws.onerror = null;
     appState.ws.close();
   }
   const baseStr = getServerBase();
@@ -275,6 +326,33 @@ function connectWebSocket(roomCode, attempt = 0) {
   const ws = new WebSocket(wsUrl);
   appState.ws = ws;
   let roomMissing = false;
+
+  wsConnectTimeout = setTimeout(() => {
+    if (ws.readyState === WebSocket.CONNECTING) {
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+    }
+  }, 8000);
+
+  ws.onopen = () => {
+    if (wsConnectTimeout) {
+      clearTimeout(wsConnectTimeout);
+      wsConnectTimeout = null;
+    }
+  };
+
+  ws.onerror = () => {
+    if (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+    }
+  };
 
   ws.onmessage = (event) => {
     const msg = JSON.parse(event.data);
@@ -297,6 +375,10 @@ function connectWebSocket(roomCode, attempt = 0) {
   };
 
   ws.onclose = () => {
+    if (wsConnectTimeout) {
+      clearTimeout(wsConnectTimeout);
+      wsConnectTimeout = null;
+    }
     if (
       !roomMissing &&
       appState.transportMode === 'ONLINE' &&
@@ -319,6 +401,7 @@ function connectWebSocket(roomCode, attempt = 0) {
 
 function onRoomStateUpdate(newState) {
   const prev = appState.room;
+  appState.lastServerStateAt = Date.now();
   appState.serverClockOffset = (newState.serverNow || Date.now()) - Date.now();
   appState.room = newState;
 
@@ -1415,9 +1498,14 @@ function updateArenaContent(bidIncreased = false) {
       .join('');
   }
 
-  // Left Rail: Franchises with Team Logos & RTM Cards
+  // Left Rail: Franchises with Team Logos & RTM Cards (only re-render when teams/bids change)
   const rail = document.getElementById('arenaTeamsRail');
-  if (rail) {
+  const teamsSig = JSON.stringify([
+    r.currentBidderId,
+    r.teams.map((t) => [t.id, t.purseRemaining, t.squad.length, t.overseasCount, t.rtmRemaining, t.passed, t.connected]),
+  ]);
+  if (rail && teamsSig !== appState.lastTeamsSig) {
+    appState.lastTeamsSig = teamsSig;
     rail.innerHTML = r.teams
       .map((t) => {
         const isLeading = r.currentBidderId === t.id;
@@ -1462,12 +1550,30 @@ function updateArenaContent(bidIncreased = false) {
       .join('');
   }
 
-  // Center Stage Content
+  // Center Stage Content (avoid mid-tap DOM rebuild when only chat arrives)
   const stageContent = document.getElementById('arenaStageContent');
   const actingTeamId = getActingTeamId();
   const localHumanTeams = r.teams.filter((t) => !t.isBot);
+  const stageSig = JSON.stringify([
+    r.roundNumber,
+    r.queueIndex,
+    p?.id,
+    r.roundState,
+    r.currentBid,
+    r.currentBidderId,
+    r.nextMinBid,
+    actingTeamId,
+    localHumanTeams.length,
+    r.rtmContext?.price,
+    r.rtmContext?.rtmTeamId,
+    r.rtmContext?.winnerTeamId,
+    r.lastHammerResult?.player?.id,
+    r.lastHammerResult?.sold,
+  ]);
 
-  if (stageContent && p) {
+  if (stageContent && p && stageSig !== appState.lastStageSig) {
+    appState.lastStageSig = stageSig;
+    appState.lastTimerRenderKey = null;
     const myTeam = r.teams.find((t) => t.id === actingTeamId) || r.teams.find((t) => t.id === r.myTeamId);
     const leadingTeam = r.teams.find((t) => t.id === r.currentBidderId);
     const nextMin = r.nextMinBid;
@@ -1730,9 +1836,11 @@ function updateArenaContent(bidIncreased = false) {
     syncTimerRingOnce();
   }
 
-  // Upcoming Next Bidding Players Panel
+  // Upcoming Next Bidding Players Panel (only rebuild when queue changes)
   const upNextEl = document.getElementById('arenaUpNext');
-  if (upNextEl) {
+  const upNextSig = `${r.roundNumber}:${r.queueIndex}:${r.queueRemaining}`;
+  if (upNextEl && upNextSig !== appState.lastUpNextSig) {
+    appState.lastUpNextSig = upNextSig;
     const upcoming = r.upcomingPlayers || [];
     upNextEl.innerHTML = `
       <div class="rail-title" style="margin-bottom:10px;">
@@ -1953,9 +2061,17 @@ function syncTimerRingOnce() {
     r.roundState === 'RTM_COUNTER' ||
     r.roundState === 'RTM_FINAL';
 
+  const estServerNow = Date.now() + appState.serverClockOffset;
   if (isClockActive && r.timerEndsAt) {
-    const estServerNow = Date.now() + appState.serverClockOffset;
     remainingMs = Math.max(0, r.timerEndsAt - estServerNow);
+    // Recover automatically if a mobile WebSocket silently stalled past 0s
+    if (
+      appState.transportMode === 'ONLINE' &&
+      estServerNow - r.timerEndsAt > 3500 &&
+      Date.now() - appState.lastServerStateAt > 3500
+    ) {
+      resyncOnlineRoom(r.code);
+    }
   } else if (r.roundState === 'PAUSED') {
     remainingMs = r.remainingOnPauseMs || 0;
   }
@@ -1965,13 +2081,19 @@ function syncTimerRingOnce() {
       ? (r.settings.bidTimerSec || 12) * 1000
       : 10000;
   const ratio = Math.max(0, Math.min(1, remainingMs / totalMs));
-  circle.style.strokeDashoffset = String(314.16 * (1 - ratio));
-
+  const dashOffset = Math.round(314.16 * (1 - ratio));
   const secs = Math.ceil(remainingMs / 1000);
-  secText.textContent = r.roundState === 'PAUSED' ? 'PAUSE' : `${secs}s`;
+  const label = r.roundState === 'PAUSED' ? 'PAUSE' : `${secs}s`;
   const urgent = isClockActive && secs <= 3 && secs > 0;
-  secText.classList.toggle('urgent', urgent);
-  if (bidBox) bidBox.classList.toggle('urgent-glow', urgent);
+  const renderKey = `${dashOffset}|${label}|${urgent}`;
+
+  if (appState.lastTimerRenderKey !== renderKey) {
+    appState.lastTimerRenderKey = renderKey;
+    circle.style.strokeDashoffset = String(dashOffset);
+    secText.textContent = label;
+    secText.classList.toggle('urgent', urgent);
+    if (bidBox) bidBox.classList.toggle('urgent-glow', urgent);
+  }
 
   // Spoken female voice "Going Once / Going Twice" callouts (no text box shown)
   if (r.roundState === 'BIDDING' && r.currentPlayer) {
@@ -1995,14 +2117,18 @@ function syncTimerRingOnce() {
 
 function startSmoothTimerLoop() {
   if (appState.timerRaf) cancelAnimationFrame(appState.timerRaf);
+  let lastRunAt = 0;
 
-  const frame = () => {
+  const frame = (ts) => {
     const r = appState.room;
     if (!r || r.phase !== 'AUCTION') {
       appState.timerRaf = null;
       return;
     }
-    syncTimerRingOnce();
+    if (!lastRunAt || ts - lastRunAt >= 100) {
+      lastRunAt = ts;
+      syncTimerRingOnce();
+    }
     appState.timerRaf = requestAnimationFrame(frame);
   };
 
@@ -2417,10 +2543,31 @@ if (IS_HTTP_ORIGIN && 'serviceWorker' in navigator) {
 /* ==================== AUTO ONLINE / OFFLINE DETECTION & BOOTSTRAP ==================== */
 window.addEventListener('online', () => {
   checkServerConnectivity({ timeoutMs: 12000 });
+  if (appState.room && appState.transportMode === 'ONLINE') {
+    resyncOnlineRoom(appState.room.code);
+  }
 });
 
 window.addEventListener('offline', () => {
   setConnectionState('OFFLINE');
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  if (!appState.room) {
+    checkServerConnectivity({ timeoutMs: 10000 });
+    return;
+  }
+  if (appState.room.phase === 'AUCTION') {
+    startSmoothTimerLoop();
+  }
+  if (appState.transportMode === 'ONLINE') {
+    const wsDead = !appState.ws || appState.ws.readyState !== WebSocket.OPEN;
+    const stale = Date.now() - appState.lastServerStateAt > 6000;
+    if (wsDead || stale) {
+      resyncOnlineRoom(appState.room.code);
+    }
+  }
 });
 
 async function init() {

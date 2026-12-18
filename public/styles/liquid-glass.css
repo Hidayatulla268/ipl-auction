@@ -246,6 +246,9 @@ body {
   font-size: 0.92rem;
   font-weight: 600;
   cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  max-width: 100%;
   transition: transform 0.18s ease, box-shadow 0.2s ease, border-color 0.2s ease, background 0.2s ease;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.18),
@@ -419,9 +422,10 @@ select.glass-input option {
   border-radius: var(--radius-lg);
   padding: 10px 18px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
 }
 
 .brand {
@@ -429,6 +433,7 @@ select.glass-input option {
   align-items: center;
   gap: 11px;
   cursor: pointer;
+  min-width: 0;
 }
 
 .brand-emblem {
@@ -459,6 +464,7 @@ select.glass-input option {
 .nav-center,
 .nav-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -594,6 +600,8 @@ h1, h2, h3, h4, p {
   font-size: 0.76rem;
   font-weight: 700;
   cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -654,7 +662,7 @@ h1, h2, h3, h4, p {
 
 .lobby-teams-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
   gap: 12px;
 }
 
@@ -703,6 +711,10 @@ h1, h2, h3, h4, p {
   font-size: 0.8rem;
   font-weight: 600;
   cursor: pointer;
+  touch-action: manipulation;
+  text-align: left;
+  min-width: 0;
+  max-width: 100%;
   transition: all 0.18s ease;
 }
 
@@ -1138,7 +1150,7 @@ h1, h2, h3, h4, p {
 
 .up-next-strip {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(160px, 100%), 1fr));
   gap: 10px;
 }
 
@@ -1160,18 +1172,18 @@ h1, h2, h3, h4, p {
 
 /* ==================== HAMMER & RTM OVERLAYS ==================== */
 .hammer-overlay {
-  position: absolute;
+  position: fixed;
   inset: 0;
-  z-index: 24;
-  border-radius: var(--radius-xl);
+  z-index: 55;
   background: radial-gradient(circle at center, rgba(255, 71, 87, 0.3), rgba(6, 5, 8, 0.94));
-  backdrop-filter: blur(20px);
+  backdrop-filter: blur(18px);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   text-align: center;
-  padding: 28px;
+  padding: 24px;
+  overflow-y: auto;
   animation: fadeZoomIn 0.28s ease-out;
 }
 
@@ -1334,7 +1346,7 @@ h1, h2, h3, h4, p {
 /* ==================== COMPLETED / STANDINGS ==================== */
 .standings-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
   gap: 18px;
   margin-top: 18px;
 }
@@ -1392,7 +1404,7 @@ h1, h2, h3, h4, p {
 .players-dir-grid {
   overflow-y: auto;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(255px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
   gap: 10px;
   padding-right: 4px;
 }
@@ -1461,6 +1473,54 @@ h1, h2, h3, h4, p {
 }
 
 @media (max-width: 780px) {
+  /* Lighten heavy GPU blurs/animations on mobile WebViews so UI stays silky smooth */
+  .orb {
+    animation: none !important;
+    filter: blur(48px);
+    opacity: 0.42;
+  }
+  .orb-3,
+  .orb-4,
+  .liquid-sheen::after {
+    display: none;
+  }
+  .glass-surface,
+  .glass-btn,
+  .glass-pill {
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+  }
+  .top-nav {
+    top: 6px;
+    margin-top: 6px;
+    width: calc(100% - 16px);
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .nav-center {
+    order: 3;
+    width: 100%;
+    justify-content: center;
+  }
+  .nav-actions {
+    width: 100%;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .nav-actions .glass-btn {
+    flex: 1 1 auto;
+    padding: 7px 9px;
+    font-size: 0.76rem;
+    white-space: nowrap;
+  }
+  .app-root {
+    width: calc(100% - 16px);
+    margin: 12px auto 24px;
+  }
+  .glass-card,
+  .stage-card {
+    padding: 15px;
+  }
   .home-grid,
   .lobby-grid,
   .modal-filters {
@@ -1473,13 +1533,67 @@ h1, h2, h3, h4, p {
   .player-photo-frame {
     margin: 0 auto;
   }
+  .stage-header {
+    justify-content: center;
+  }
   .bid-center {
     grid-template-columns: 1fr;
+    padding: 14px;
+    gap: 12px;
+  }
+  .timer-ring-wrap,
+  .timer-svg {
+    width: 108px;
+    height: 108px;
   }
   .stats-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .franchise-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .franchise-chip {
+    padding: 7px 4px;
+    font-size: 0.7rem;
+  }
+  .bid-controls {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .paddle-btn {
+    flex: 1 1 auto;
+    width: 100%;
+    padding: 13px 14px;
+    font-size: 0.94rem;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  #passPlayerBtn {
+    width: 100%;
+  }
+  .arena-topbar {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .set-order-row {
+    flex-wrap: wrap;
+  }
+  .seat-switcher {
+    gap: 6px;
+    padding: 8px;
+  }
+  .seat-pill {
+    padding: 6px 10px;
+    font-size: 0.75rem;
+  }
+}
+
+@media (max-width: 420px) {
+  .settings-row {
+    grid-template-columns: 1fr;
+  }
+  .franchise-grid {
+    grid-template-columns: repeat(auto-fit, minmax(56px, 1fr));
   }
 }

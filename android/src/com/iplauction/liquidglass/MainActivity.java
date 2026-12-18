@@ -145,21 +145,36 @@ public class MainActivity extends Activity {
     }
 
     public class TtsBridge {
+        private float lastRate = 1.25f;
+        private float lastPitch = 1.04f;
+
         @JavascriptInterface
         public void speak(String text, float rate, float pitch, boolean interrupt) {
-            if (!ttsReady || tts == null) return;
-            runOnUiThread(() -> {
-                tts.setSpeechRate(rate > 0 ? rate : 1.25f);
-                tts.setPitch(pitch > 0 ? pitch : 1.04f);
+            if (!ttsReady || tts == null || text == null || text.isEmpty()) return;
+            try {
+                float r = rate > 0 ? rate : 1.25f;
+                float p = pitch > 0 ? pitch : 1.04f;
+                if (Math.abs(r - lastRate) > 0.01f) {
+                    tts.setSpeechRate(r);
+                    lastRate = r;
+                }
+                if (Math.abs(p - lastPitch) > 0.01f) {
+                    tts.setPitch(p);
+                    lastPitch = p;
+                }
                 int mode = interrupt ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD;
                 tts.speak(text, mode, null, "ipl-" + System.currentTimeMillis());
-            });
+            } catch (Exception ignored) {
+            }
         }
 
         @JavascriptInterface
         public void stop() {
             if (tts != null) {
-                runOnUiThread(() -> tts.stop());
+                try {
+                    tts.stop();
+                } catch (Exception ignored) {
+                }
             }
         }
     }
